@@ -54,7 +54,16 @@ def build_prompt(symbol: str, candles: list[list[float]], metrics: dict, choices
     )
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,*args,**kwargs):
+        return None
+
+
 def _post(body: dict) -> dict:
+    target=urllib.parse.urlsplit(settings.llm_base_url)
+    if (not target.hostname or target.username is not None or target.query or target.fragment or
+            target.scheme!="https" and not (target.scheme=="http" and target.hostname in {"127.0.0.1","localhost","::1"})):
+        raise LLMError("模型接口必须为 HTTPS 或本机回环地址，不应包含凭据或查询参数")
     req = urllib.request.Request(
         settings.llm_base_url + "/chat/completions",
         data=json.dumps(body).encode("utf-8"),
@@ -62,17 +71,20 @@ def _post(body: dict) -> dict:
         method="POST",
     )
     proxies = {"http": settings.llm_proxy, "https": settings.llm_proxy} if settings.llm_proxy else {}
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies))
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies),_NoRedirect())
     try:
         with opener.open(req, timeout=60) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+            result=json.loads(resp.read(1_000_000).decode("utf-8"))
+            if not isinstance(result,dict):
+                raise LLMError("大模型响应格式无效")
+            return result
     except urllib.error.HTTPError as err:
-        detail = err.read().decode("utf-8", errors="replace")
+        detail = err.read(8192).decode("utf-8", errors="replace")
         if settings.llm_api_key:
             detail = detail.replace(settings.llm_api_key, "[REDACTED]")
         detail = detail[:160]
         raise LLMError(f"HTTP {err.code}：{detail}") from err
-    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as err:
+    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError,UnicodeError,RecursionError) as err:
         raise LLMError(f"无法访问大模型接口（{getattr(err, 'reason', err)}）") from err
 
 
@@ -134,6 +146,6 @@ async def judge(symbol: str, candles: list[list[float]], metrics: dict, choices:
     if choice.get("finish_reason") == "length":
         raise LLMError("大模型回答被 token 上限截断，本次判断已忽略")
     verdict = parse_answer(text, {c["id"] for c in choices})
-    verdict["tokens"] = (res.get("usage") or {}).get("total_tokens")
+    verdict["tokens"] = res["usage"].get("total_tokens") if isinstance(res.get("usage"),dict) else None
     verdict["model"] = res.get("model", settings.llm_model)
     return verdict

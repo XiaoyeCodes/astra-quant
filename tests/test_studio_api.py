@@ -1,4 +1,5 @@
 """The HTTP surface never launches an exchange or reads secrets in these tests."""
+import asyncio
 import io
 import json
 from pathlib import Path
@@ -77,6 +78,7 @@ class StudioHTTP(unittest.TestCase):
         self.submit("control",dict(id="demo",revision=1,action="pause"),409)
         self.submit("control",dict(id="demo",revision=2,action="halt"),400)
         self.assertTrue(self.c.get(u+"verify?id=demo").json()["ok"])
+        self.assertEqual(self.wait(self.submit("compare",{"id":"demo"})["job"])["bars"],200)
         self.assertTrue(self.c.get(u+"export?id=demo&format=csv").text.lstrip("\ufeff").startswith("seq,ts"))
         self.assertEqual(self.c.get(u+"account?id=demo").json()["state"]["bars"],200)
 
@@ -90,6 +92,27 @@ class StudioHTTP(unittest.TestCase):
         self.assertIsNone(x["instruments"]["ts"])
         self.assertIn("校验失败",x["error"])
         self.submit("create",dict(mode="paper",id="p",config={},confirm="模拟"),400)
+
+    def test_corrupt_events_cannot_be_viewed_or_exported(self):
+        self.submit("create",dict(id="abc",mode="replay",config={}))
+        self.submit("control",dict(id="abc",action="advance",count=12,revision=1))
+        with self.rt.service.db.transaction(True) as db:
+            db.execute("UPDATE events SET body='{}' WHERE seq=1")
+        for path in ("account","export","verify"):
+            r=self.c.get(self.url+path+"?id=abc")
+            self.assertEqual(r.status_code,409,r.text[:300])
+            self.assertIn("校验",r.json()["error"])
+        self.assertTrue(self.c.get(self.url+"status").json()["runs"][0]["issue"])
+
+    def test_weekly_review_and_archive_require_consent(self):
+        self.submit("create",dict(mode="paper",id="p",config={},confirm="模拟"))
+        self.submit("control",dict(id="p",action="review",revision=1),400)
+        self.submit("control",dict(id="p",action="seal",confirm="确认",revision=1),400)
+        self.submit("control",dict(id="p",action="pause",book="",revision=1),400)
+        r=self.c.get(self.url+"export?id=p").json()
+        self.assertFalse(r["forward"]["complete"])
+        self.assertEqual(r["verification"]["timing"]["timely"],0)
+        self.assertEqual(r["run"]["revision"],1)
 
     def test_job_and_backup_restore(self):
         (self.root/".env").write_text("FAKE=not-exported",encoding="utf-8")
@@ -130,3 +153,76 @@ class StudioHTTP(unittest.TestCase):
         doc=status["advice"]["recent"][0]
         self.assertNotIn("input",doc)
         self.assertGreater(doc["entry"],doc["created"])
+
+    def test_ai_defers_scoring_and_separates_overlapping_windows(self):
+        svc=self.rt.service
+        start=boundary()
+        future=fixture(450,start//HOUR-420)[BTC]
+        atomic(svc.market.path(BTC),future)
+        answer=dict(regime="up",confidence=.6,strategy="trend",tokens=10,model="unit",reasons=[])
+        with patch("time.time_ns") as clock, patch.object(advisory.llm,"judge",AsyncMock(return_value=answer)) as model:
+            def at(i):
+                clock.return_value=(start+i*HOUR+120_000)*1_000_000
+            at(0)
+            key=asyncio.run(advisory.observe(svc))
+            with self.assertRaisesRegex(ValueError,"已记录"):
+                asyncio.run(advisory.observe(svc))
+            self.assertEqual(model.await_count,1)
+            at(1)
+            asyncio.run(advisory.observe(svc))
+            at(24)
+            advisory.score(svc)
+            self.assertEqual(advisory.summary(svc.db)["scored"],0)
+            at(25)
+            advisory.score(svc)
+            d=advisory.summary(svc.db)
+            self.assertEqual(d["scored"],1)
+            first=next(x for x in d["recent"] if x["id"]==key)
+            result=first["result"]
+            self.assertEqual(first["entry"],start+HOUR)
+            self.assertEqual(result["start"],future[421].o)
+            self.assertEqual(result["close"],future[444].c)
+            net=future[444].c*.9995*.999/(future[421].o*1.0005*1.001)-1
+            self.assertAlmostEqual(result["aiNet"],net)
+            at(26)
+            advisory.score(svc)
+            d=advisory.summary(svc.db)
+            self.assertEqual((d["scored"],d["nonOverlapping"]),(2,1))
+            self.assertEqual(d["separateDelta"],result["aiNet"]-result["ruleNet"])
+            at(30)
+            advisory.score(svc)
+            self.assertEqual(advisory.summary(svc.db),d)
+            self.assertFalse(svc.db.runs())
+            with svc.db.transaction(True) as db:
+                db.execute("UPDATE forecasts SET result='{}' WHERE id=?",(key,))
+            self.assertEqual(advisory.summary(svc.db)["invalid"],1)
+            with self.assertRaises(IntegrityError):
+                advisory.verify(svc.db)
+
+    def test_observer_refuses_to_score_changed_inputs(self):
+        svc=self.rt.service
+        t=boundary()
+        answer=dict(regime="down",confidence=.55,strategy="idle",tokens="?",model="fake",reasons=[])
+        with patch("time.time_ns") as clock, patch.object(advisory.llm,"judge",AsyncMock(return_value=answer)):
+            clock.return_value=(t+300_000)*1_000_000
+            asyncio.run(advisory.observe(svc))
+            later=fixture(450,t//HOUR-420)[BTC]
+            later[325]=later[325]._replace(v=98)
+            atomic(svc.market.path(BTC),later)
+            clock.return_value=(t+28*HOUR)*1_000_000
+            advisory.score(svc)
+            d=advisory.summary(svc.db)
+            self.assertEqual((d["tokens"],d["overdue"],d["scored"]),(0,1,0))
+            with svc.db.transaction(True) as db:
+                db.execute("UPDATE forecasts SET body='invalid'")
+            status=self.c.get(self.url+"status").json()
+            self.assertEqual(status["advice"]["invalid"],1)
+            self.assertTrue(status["market"][BTC]["current"])
+
+    def test_model_transport_rejects_untrusted_plaintext_before_open(self):
+        llm=advisory.llm
+        with patch.object(llm.settings,"llm_base_url","http://model.example.com"), \
+             patch.object(llm.urllib.request,"build_opener") as network, self.assertRaises(llm.LLMError):
+            llm._post({})
+        network.assert_not_called()
+        self.assertIsNone(llm._NoRedirect().redirect_request(None,None,302,"",{},"http://other.example.com"))

@@ -216,6 +216,9 @@ class PublicFeed:
 class Market:
     """Reader for the existing data/candles archive plus a separate, write-on-success V2 cache."""
 
+    _inputs = [*(s+".json" for s in SYMBOLS),"instruments.json"]
+    _commit = [*_inputs,"checksums.json"]
+
     def __init__(self, root, feed=None):
         self.root = Path(root)
         self.feed = feed or PublicFeed()
@@ -229,28 +232,113 @@ class Market:
             raise DataError("交易对未开放")
         return self.folder / f"{symbol}.json"
 
+    @staticmethod
+    def _hash(path):
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    @staticmethod
+    def _manifest(path, names):
+        try:
+            values=json.loads(path.read_bytes())
+            if (not isinstance(values,dict) or set(values)!=set(names)
+                    or any(not isinstance(x,str) or len(x)!=64 for x in values.values())):
+                raise ValueError
+            return values
+        except (ValueError,TypeError,RecursionError) as exc:
+            raise DataError("行情提交清单异常，需核对备份") from exc
+
+    def _recover(self):
+        # Called only with the single-writer lease and the in-process reader lock.
+        # A crash before writing the marker leaves all previous files intact.
+        # A crash after that point is completed on the next open, before serving data.
+        pending=self.folder/".pending.json"
+        if not pending.exists():
+            return
+        hashes=self._manifest(pending,self._commit)
+        remaining=[]
+        for name in self._commit:
+            stage=self.folder/(name+".next")
+            dst=self.folder/name
+            src=stage if stage.is_file() else dst
+            if not src.is_file() or self._hash(src)!=hashes[name]:
+                raise DataError("行情提交不完整，已冻结。请从备份恢复到新目录")
+            if src==stage:
+                remaining.append((stage,dst))
+        self._cache.clear()
+        for stage,dst in remaining:
+            os.replace(stage,dst)
+        pending.unlink()
+
+    def publish(self, series, info):
+        """Publish one complete set. Do not expose a mix of old and new public inputs."""
+        if set(series)!=set(SYMBOLS) or set(info["rules"])!=set(SYMBOLS):
+            raise DataError("行情或规则不完整")
+        snap={s+".json":series[s] for s in SYMBOLS}
+        snap["instruments.json"]={"ts":info["ts"],"rules":{s:validate_rule(info["rules"][s]) for s in SYMBOLS}}
+        with self._read_lock:
+            self._recover()
+            hashes={}
+            for name,obj in snap.items():
+                stage=self.folder/(name+".next")
+                atomic(stage,obj)
+                hashes[name]=self._hash(stage)
+            stage=self.folder/"checksums.json.next"
+            atomic(stage,hashes)
+            hashes["checksums.json"]=self._hash(stage)
+            atomic(self.folder/".pending.json",hashes)
+            self._recover()
+
+    def _seal(self,name):
+        path=self.folder/"checksums.json"
+        if not path.exists():
+            return None
+        return self._manifest(path,self._inputs)[name]
+
+    @staticmethod
+    def _load(path,expected):
+        raw=path.read_bytes()
+        if expected and hashlib.sha256(raw).hexdigest()!=expected:
+            raise DataError(f"{path.name} 校验失败，请从备份恢复")
+        try:
+            return json.loads(raw)
+        except (ValueError,RecursionError) as exc:
+            raise DataError(f"{path.name} 无法解析，请检查备份") from exc
+
     def read(self, symbol, end=None):
-        path = self.path(symbol)
-        if not path.exists():
-            path = self.root / "candles" / f"{symbol}_1h.json"
-        if not path.exists():
-            return []
         end = boundary() if end is None else end
         with self._read_lock:
-            key = (path, path.stat().st_mtime_ns, end)
+            self._recover()
+            path=self.path(symbol)
+            seal=self._seal(path.name)
+            if not path.exists() and not seal:
+                path=self.root / "candles" / f"{symbol}_1h.json"
+            if not path.exists():
+                if seal:
+                    raise DataError("同步后的行情文件缺失，请从备份恢复")
+                return []
+            stat=path.stat()
+            key = (path, stat.st_mtime_ns, stat.st_size, end, seal)
             cached = self._cache.get(symbol)
             if cached and cached[0] == key:
                 return cached[1]
-            bars = validate(json.loads(path.read_text(encoding="utf-8")), end)
+            bars = validate(self._load(path,seal), end)
             self._cache[symbol] = (key, bars)
             return bars
 
     def instruments(self):
+        with self._read_lock:
+            self._recover()
+            return self._instruments()
+
+    def _instruments(self):
         path = self.folder / "instruments.json"
+        seal=self._seal(path.name)
         if not path.exists():
+            if seal:
+                raise DataError("缺少交易规则，请重新同步")
             return {"ts": None, "rules": DEFAULT_RULES}
         try:
-            payload=json.loads(path.read_text(encoding="utf-8"))
+            payload=self._load(path,seal)
             if (set(payload["rules"]) != set(SYMBOLS) or type(payload["ts"]) is not int
                     or not 0 < payload["ts"] <= now_ms()+30000):
                 raise DataError("交易规则时间戳或币种异常")
@@ -274,8 +362,9 @@ class Market:
         return result
 
     def data(self, symbols, hours=1, start=None, end=None):
-        bound = boundary()
-        return align({s:self.read(s, bound) for s in symbols}, hours, start, end)
+        with self._read_lock:
+            bound = boundary()
+            return align({s:self.read(s, bound) for s in symbols}, hours, start, end)
 
     def sync(self, days=90):
         if type(days) is not int or not 1 <= days <= 2000:
@@ -302,12 +391,8 @@ class Market:
 
             with ThreadPoolExecutor(max_workers=3) as pool:
                 updates = list(pool.map(update, SYMBOLS))
-            with self._read_lock:
-                for sym, rows, _ in updates:
-                    atomic(self.path(sym), rows)
-                    self._cache.pop(sym, None)
-                atomic(self.folder / "instruments.json",
-                       {"ts": now_ms(), "rules": {sym: spec for sym, _, spec in updates}})
+            self.publish({sym:rows for sym,rows,_ in updates},
+                         {"ts": now_ms(), "rules": {sym: spec for sym, _, spec in updates}})
             return self.summary()
         finally:
             self.lock.release()

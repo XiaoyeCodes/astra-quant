@@ -257,11 +257,9 @@ class Runtime:
                     elif fmt=="equity":
                         raise ValueError("报告缺少完整权益数据，请重做回测")
                 else:
-                    meta,rows,events=await thread(svc.db.snapshot,key)
-                    evidence=await thread(svc.verify,key)
-                    if evidence["revision"]!=meta["revision"]:
-                        raise Conflict("导出期间账户有变化，请重新导出")
-                    doc={"run":meta,"curve":rows,"events":events,"verification":evidence}
+                    meta,rows,events,evidence=await thread(svc.audit,key)
+                    doc={"run":meta,"curve":rows,"events":events,"verification":evidence,
+                         "forward":svc.progress(meta,evidence)}
                 csv_mode=fmt!="json"
                 if fmt=="equity":
                     data=await thread(csv_curve,doc["curve"],doc.get("config") or doc["run"]["config"])
@@ -288,6 +286,8 @@ class Runtime:
                 return self.queue("sync",lambda:thread(self._sync,b.get("days",90)))
             if p=="reproduce":
                 return self.queue("reproduce",lambda:thread(svc.reproduce,key))
+            if p=="compare":
+                return self.queue("compare",lambda:thread(svc.compare,key))
             if p=="study":
                 if type(b.get("stress",False)) is not bool:
                     raise ValueError("验证选项无效")
@@ -305,9 +305,13 @@ class Runtime:
                 revision=b.get("revision")
                 if type(revision) is not int:
                     raise ValueError("缺少账户版本号")
-                if action in ("halt","archive","recover") and b.get("confirm")!="确认":
+                if action in ("halt","archive","recover","review") and b.get("confirm")!="确认":
                     raise ValueError("需要再次确认")
+                if action=="seal" and b.get("confirm")!="保留未清持仓":
+                    raise ValueError("请明确确认保留未清持仓和委托历史")
                 if action in ("advance","recover"):
+                    if b.get("book") is not None:
+                        raise ValueError("行情推进仅对整个账户生效")
                     d=await thread(svc.db.read,key)
                     if (action=="recover")!=(d["mode"]=="paper"):
                         raise ValueError("该操作与账户类型不符")

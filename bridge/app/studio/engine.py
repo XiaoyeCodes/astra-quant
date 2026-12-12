@@ -92,6 +92,8 @@ class Portfolio(SpotBroker):
         for k,b in st["books"].items():
             if not all_out and b["status"] != "exiting":
                 continue
+            if all_out and b["status"] not in ("exiting","stopped"):
+                b.update(status="exiting",reason=st["reason"])
             for s,p in sorted(b["positions"].items()):
                 self.submit(k,s,"sell",p["qty"]*prices[s],prices[s],"风险退出",True)
             if not b["positions"] and b["status"] != "stopped":

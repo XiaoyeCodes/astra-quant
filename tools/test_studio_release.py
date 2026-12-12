@@ -109,6 +109,13 @@ def check(archive,screen):
             api("create",dict(id=run,mode="replay",config={},start=end-24*30*3600_000))
             assert api("control",dict(id=run,action="advance",revision=1,count=720))["steps"]==720
             assert api("verify?id="+run)["ok"]
+            job=api("compare",{"id":run})["job"]
+            for _ in range(180):
+                proof=api("job?id="+job)
+                if proof["state"]!="running":
+                    break
+                time.sleep(.25)
+            assert proof["state"]=="done" and proof["value"]["bars"]==720 and proof["value"]["passed"],proof
         finally:
             if owner.exists():
                 call([str(root/"stop-studio.bat")],85)

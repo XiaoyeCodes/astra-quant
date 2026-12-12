@@ -156,6 +156,9 @@ def command(args):
         stop(root,running(root))
     elif args.command=="restore":
         print("已恢复到新目录",backup.restore(args.archive,args.to))
+    elif args.command=="compare":
+        with Lease(root):
+            print(json.dumps(Service(root).compare(args.id),ensure_ascii=False,indent=2))
     elif args.command=="sync":
         with Lease(root):
             market=Market(root,PublicFeed(os.environ.get("BITGET_PROXY","")))
@@ -197,6 +200,8 @@ def main():
     sub.add_parser("status")
     sub.add_parser("stop")
     sub.add_parser("verify")
+    a=sub.add_parser("compare",help="replay the saved account with its manual actions")
+    a.add_argument("id")
     a=sub.add_parser("sync")
     a.add_argument("--days",type=int,default=90)
     a=sub.add_parser("study")

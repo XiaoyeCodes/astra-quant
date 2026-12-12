@@ -46,7 +46,7 @@ def restart(m,c,all_bars,left,right):
         elapsed=perf_counter()-start
         doc,rows,events=service.db.snapshot(key)
         proof=service.verify(key)
-        tests=dict(state=expected.engine.state==doc["state"],
+        tests=dict(state=expected.engine.state==doc["state"],prefix=service.compare(key)["passed"],
                    rows=expected.rows==rows,events=expected.events==events,verified=proof["ok"])
         if not all(tests.values()):
             raise RuntimeError("回测回放不一致 "+str(tests))

@@ -40,7 +40,7 @@ SOURCE=[
     *("bridge/app/"+s+".py" for s in ("__init__","config","llm","regime","security")),
     *("bridge/app/studio/"+s+".py" for s in ("__init__","advisory","api","backup","demo","engine",
                                              "execution","instance","ledger","market","metrics",
-                                             "research","service","strategies")),
+                                             "replay","research","service","strategies")),
 ]
 DOCS=["docs/ARCHITECTURE_V2.md","docs/STUDIO.md","docs/VALIDATION_V2.md","docs/STUDIO_PROMPT.md"]
 
@@ -79,12 +79,10 @@ def seed(source,root,days,full):
     rules=before.instruments()
     if not rules["ts"]:
         raise ValueError("需要已经核实的交易规则快照")
-    for s in SYMBOLS:
-        rows=before.read(s)
-        if not rows:
-            raise ValueError("公开缓存为空 "+s)
-        atomic(market.path(s),rows)
-    atomic(market.folder/"instruments.json",rules)
+    series={s:before.read(s) for s in SYMBOLS}
+    if any(not rows for rows in series.values()):
+        raise ValueError("公开缓存为空")
+    market.publish(series,rules)
     series=market.data(SYMBOLS)
     times=series[SYMBOLS[0]]
     end=times[-1].t+HOUR
@@ -148,7 +146,8 @@ def build(a):
                 continue
             name=f.relative_to(root).as_posix()
             if name.startswith("data/") and name not in {"data/studio/astra.sqlite3",
-                    "data/studio/market/instruments.json",*(f"data/studio/market/{s}.json" for s in SYMBOLS)}:
+                    "data/studio/market/instruments.json","data/studio/market/checksums.json",
+                    *(f"data/studio/market/{s}.json" for s in SYMBOLS)}:
                 raise ValueError("禁止附带其他数据文件 "+name)
             if name.endswith((".log",".env",".pyc")) or "__pycache__" in name:
                 raise ValueError("不允许的发行内容 "+name)

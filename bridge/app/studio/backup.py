@@ -10,11 +10,12 @@ import zipfile
 
 from .ledger import IntegrityError, Ledger
 from .demo import validate_journal
+from .advisory import verify as verify_advice
 from .market import SYMBOLS, Market, encode, now_ms
 
 
 def files():
-    return {"astra.sqlite3", "market/instruments.json"} | {f"market/{sym}.json" for sym in SYMBOLS}
+    return {"astra.sqlite3", "market/instruments.json","market/checksums.json"} | {f"market/{sym}.json" for sym in SYMBOLS}
 
 
 def check_database(path):
@@ -30,6 +31,7 @@ def check_database(path):
         if "samplesHash" in doc:
             db.full_curve(doc)
     validate_journal(db)
+    verify_advice(db)
 
 
 def backup(service, destination):
@@ -39,6 +41,9 @@ def backup(service, destination):
         tmp=Path(folder)
         db=tmp/"astra.sqlite3"
         with service.lock, service.market._read_lock:
+            service.market.instruments()
+            for sym in SYMBOLS:
+                service.market.read(sym)
             service.db.backup(db)
             check_database(db)
             inputs=[("astra.sqlite3",db)]
@@ -48,9 +53,10 @@ def backup(service, destination):
                     src=service.root/"candles"/f"{sym}_1h.json"
                 if src.exists():
                     inputs.append((f"market/{sym}.json",src))
-            rules=service.market.folder/"instruments.json"
-            if rules.exists():
-                inputs.append(("market/instruments.json",rules))
+            for name in ("instruments.json","checksums.json"):
+                path=service.market.folder/name
+                if path.exists():
+                    inputs.append(("market/"+name,path))
             manifest={"schema":1,"created":now_ms(),"hashes":{}}
             with zipfile.ZipFile(tmp/"snapshot.zip","w",zipfile.ZIP_DEFLATED,compresslevel=3) as z:
                 for name,path in inputs:

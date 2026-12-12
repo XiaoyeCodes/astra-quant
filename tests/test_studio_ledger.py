@@ -74,6 +74,45 @@ class LedgerTests(unittest.TestCase):
         for k in ("settingsHash","historyHash","eventsHash","curve","metrics"):
             self.assertEqual(first[k],second[k])
 
+    def test_prefix_reconstruction_replays_commands_from_entered_intent(self):
+        key=self.s.create("replay",{})
+        self.s.advance(key,1)
+        self.s.control(key,"pause","trend")
+        self.s.advance(key,10)
+        self.s.control(key,"resume","trend")
+        self.s.control(key,"halt","trend")
+        self.s.advance(key,5)
+        self.s.control(key,"archive")
+        reopened=Service(self.root)
+        compared=reopened.compare(key)
+        self.assertEqual(compared["controls"],4)
+        self.assertEqual(compared["bars"],16)
+        self.assertTrue(compared["passed"])
+        self.assertEqual(compared["revision"],reopened.verify(key)["revision"])
+        self.assertTrue(self.s.compare(self.key)["passed"])
+        # Equal input and original accounting, changed strategy implementation.
+        with patch("app.studio.engine.targets",return_value=({},"Changed")):
+            with self.assertRaisesRegex(IntegrityError,"事件"):
+                self.s.compare(key)
+
+    def test_old_paper_inputs_are_protected_beyond_lookback(self):
+        key=self.s.create("paper",single())
+        t=boundary()
+        future=fixture(430,t//HOUR-400)
+        for sym,rows in future.items():
+            atomic(self.market.path(sym),rows)
+        with patch("time.time_ns",return_value=(t+24*HOUR+30_000)*1_000_000):
+            atomic(self.market.folder/"instruments.json",dict(rules=DEFAULT_RULES,ts=now_ms()))
+            self.s.advance(key,recover=True)
+            self.assertTrue(self.s.compare(key)["passed"])
+            change=list(future[BTC])
+            change[400]=change[400]._replace(v=1.)
+            atomic(self.market.path(BTC),change)
+            with self.assertRaisesRegex(ValueError,"历史行情"):
+                self.s.advance(key)
+            with self.assertRaisesRegex(ValueError,"历史行情"):
+                self.s.compare(key)
+
     def test_reproduce_study_including_stress_and_full_curve(self):
         key=self.s.study(single(),stress=True)
         doc=self.s.db.report(key)
@@ -189,6 +228,72 @@ class LedgerTests(unittest.TestCase):
             self.assertEqual(self.s.verify(k)["bars"],0)
             self.assertEqual(self.s.advance(k,recover=True),2)
             self.assertEqual(self.s.detail(k)["recovered"],2)
+            self.assertEqual(self.s.detail(k)["forward"]["recovered"],2)
+            self.assertEqual(self.s.detail(k)["forward"]["timely"],0)
+            self.assertFalse(self.s.detail(k)["forward"]["complete"])
+
+    def test_weekly_reviews_require_real_elapsed_periods_and_unique_signoff(self):
+        from app.studio.market import Bar
+        day=24*HOUR
+        t=boundary()//day*day
+        history=[Bar(t+i*HOUR,100,101,99,100,1000) for i in range(-14*24,29*24)]
+        # A controlled clock only tests the counters. It is never operational evidence.
+        c=single()
+        c["hours"]=24
+        for s in SYMBOLS:
+            atomic(self.market.path(s),history)
+        with patch("time.time_ns") as clock:
+            for i in range(30):
+                ts=t+i*day+60000
+                clock.return_value=ts*1_000_000
+                atomic(self.market.folder/"instruments.json",dict(rules=DEFAULT_RULES,ts=ts))
+                if i==0:
+                    key=self.s.create("paper",c)
+                    self.assertFalse(self.s.detail(key)["forward"]["canReview"])
+                    continue
+                self.assertEqual(self.s.advance(key),1)
+                if i in (5,12,19,26):
+                    self.assertTrue(self.s.detail(key)["forward"]["canReview"])
+                    self.s.control(key,"review")
+                    with self.assertRaises(ValueError):
+                        Service(self.root).control(key,"review")
+                d=self.s.detail(key)
+                self.assertEqual(d["forward"]["timely"],i)
+                self.assertEqual(d["forward"]["complete"],i==29)
+                self.assertFalse(d["forward"]["live"])
+            self.assertEqual(d["forward"]["reviewed"],[1,2,3,4])
+            self.assertEqual(d["reviews"][-1]["week"],4)
+            self.assertEqual(len(d["reviews"][-1]["checksum"]),64)
+            self.s.control(key,"pause")
+            self.assertFalse(self.s.detail(key)["forward"]["complete"])
+
+    def test_delayed_receipt_and_archiving_without_a_fictitious_exit(self):
+        t=boundary()
+        k=self.s.create("paper",{})
+        for sym,rows in fixture(403,t//HOUR-400).items():
+            atomic(self.market.path(sym),rows)
+        with patch("time.time_ns") as clock:
+            for i in (1,2):
+                clock.return_value=(t+i*HOUR+1200_000)*1_000_000
+                with self.assertRaisesRegex(ValueError,"此前的收盘"):
+                    self.s.control(k,"pause")
+                self.s.advance(k)
+            d=self.s.detail(k)
+            self.assertEqual(d["forward"]["delayed"],2)
+            holdings=d["state"]["books"]["balance"]["positions"]
+            self.assertTrue(holdings)
+            with self.assertRaisesRegex(ValueError,"全部持仓"):
+                self.s.control(k,"archive")
+            self.s.control(k,"seal")
+            after=Service(self.root).detail(k)
+            self.assertTrue(after["archived"] and after["unclosed"])
+            self.assertEqual(holdings,after["state"]["books"]["balance"]["positions"])
+            self.assertEqual(after["metrics"]["trades"],d["metrics"]["trades"])
+            self.assertEqual(after["state"]["pending"],[])
+            self.assertEqual(after["events"][-1]["kind"],"sealed")
+            self.assertTrue(self.s.compare(k)["passed"])
+            with self.assertRaisesRegex(ValueError,"已归档"):
+                self.s.advance(k)
 
     def test_study_and_controls_separate(self):
         c=single()
@@ -219,3 +324,64 @@ class LedgerTests(unittest.TestCase):
             self.market.sync(90)
         for sym in SYMBOLS:
             self.assertEqual(self.market.read(sym,end),old[sym])
+
+    def _interrupted_publish(self):
+        import os
+        replace=os.replace
+        def interrupt(src,dst):
+            if Path(dst).name=="ETHUSDT.json":
+                raise OSError("power lost between two assets")
+            return replace(src,dst)
+        incoming={s:[bar._replace(v=bar.v+11) for bar in rows] for s,rows in self.bars.items()}
+        info={"rules":DEFAULT_RULES,"ts":now_ms()-1000}
+        with patch("app.studio.market.os.replace",side_effect=interrupt), self.assertRaisesRegex(OSError,"power lost"):
+            self.market.publish(incoming,info)
+        self.assertTrue((self.market.folder/".pending.json").exists())
+        return incoming,info
+
+    def test_mid_publish_restart_rolls_forward_without_mixing_inputs(self):
+        incoming,info=self._interrupted_publish()
+        restarted=Market(self.root)
+        self.assertEqual(restarted.data(SYMBOLS),incoming)
+        self.assertEqual(restarted.instruments(),info)
+        self.assertFalse((self.market.folder/".pending.json").exists())
+        self.assertFalse(list(self.market.folder.glob("*.next")))
+        # Even a structurally valid edit to past volume is now detectable.
+        atomic(self.market.path(BTC),self.bars[BTC])
+        with self.assertRaisesRegex(ValueError,"校验失败"):
+            restarted.read(BTC)
+
+    def test_missing_staged_file_prevents_any_partial_read(self):
+        self._interrupted_publish()
+        (self.market.folder/"ETHUSDT.json.next").unlink()
+        m=Market(self.root)
+        with self.assertRaisesRegex(ValueError,"提交不完整"):
+            m.read(BTC)
+        with self.assertRaisesRegex(ValueError,"提交不完整"):
+            m.instruments()
+        self.assertTrue(all(not row["current"] for row in m.summary().values()))
+
+    def test_failure_before_marker_keeps_previous_files(self):
+        from app.studio import market
+        before=self.market.data(SYMBOLS)
+        def write(path,value):
+            if path.name==".pending.json":
+                raise OSError("disk full")
+            return atomic(path,value)
+        with patch.object(market,"atomic",side_effect=write), self.assertRaises(OSError):
+            self.market.publish({s:rows[1:] for s,rows in before.items()},self.market.instruments())
+        self.assertEqual(Market(self.root).data(SYMBOLS),before)
+        self.market.publish(before,self.market.instruments())
+        self.assertFalse(list(self.market.folder.glob("*.next")))
+
+    def test_sealed_history_backup_and_missing_file(self):
+        from app.studio.backup import backup,restore
+        self.market.publish(self.bars,self.market.instruments())
+        dest=self.root/"test.zip"
+        backup(self.s,dest)
+        restored=Market(restore(dest,self.root/"new"))
+        self.assertEqual(restored.data(SYMBOLS),self.market.data(SYMBOLS))
+        self.assertTrue((restored.folder/"checksums.json").exists())
+        self.market.path(BTC).unlink()
+        with self.assertRaisesRegex(ValueError,"缺失"):
+            backup(self.s,self.root/"invalid.zip")

@@ -10,7 +10,7 @@ import sqlite3
 import zlib
 
 from .execution import proof, money
-from .market import encode, digest, now_ms
+from .market import HOUR, encode, digest, now_ms
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs(
@@ -258,18 +258,20 @@ class Ledger:
                                         + (" ORDER BY seq" if table=="events" else " ORDER BY ts"), (key,))]
 
     def snapshot(self,key):
-        with self.transaction() as db:
-            doc = self._read(db,key)
-            values = self._records(db,key,"events")
-            samples = self._records(db,key,"samples")
-            return doc, [json.loads(r) for r in samples],[json.loads(e) for e in values]
+        return self.audit(key,True)[:3]
 
     def verify(self,key):
+        return self.audit(key)
+
+    def audit(self,key,include=False):
+        """Verify before ever displaying/exporting events, all in one SQLite read snapshot."""
         with self.transaction() as db:
             doc = self._read(db,key)
             values = self._records(db,key,"events")
             bars = self._records(db,key,"samples")
             a,b,prev,rev = 0,0,"",0
+            received,delayed,recovered,worst,controls=0,0,0,0,0
+            step=doc["config"]["hours"]*HOUR
             for row in db.execute("SELECT * FROM journal WHERE run=? ORDER BY revision",(key,)):
                 rev += 1
                 x,y = a+row["event_count"],b+row["bar_count"]
@@ -277,15 +279,36 @@ class Ledger:
                                packed_hash(bars[b:y])])
                 if prev != row["fingerprint"] or row["revision"]!=rev:
                     raise IntegrityError("流水校验失败，请从备份恢复")
+                if row["action"] in ("pause","resume","halt"):
+                    controls+=1
+                if y>b and doc["mode"]=="paper":
+                    if row["action"]=="recover" or y>b+1:
+                        recovered+=y-b
+                    else:
+                        lag=row["ts"]-doc["start"]-y*step
+                        worst=max(worst,lag)
+                        if 0<=lag<=900_000:
+                            received+=1
+                        else:
+                            delayed+=1
                 a,b = x,y
             if (prev!=doc["chain"] or rev!=doc["revision"] or a!=len(values) or b!=len(bars)
-                    or b!=doc["state"]["bars"]):
+                    or b!=doc["state"]["bars"] or doc["start"]+step*b!=doc["state"]["last"]):
                 raise IntegrityError("快照与流水不一致")
             try:
-                evidence = reconcile(doc["state"],(json.loads(e) for e in values))
+                events=[json.loads(e) for e in values]
+                evidence = reconcile(doc["state"],events)
+                if include:
+                    samples=[json.loads(r) for r in bars]
+                    if any(r["ts"]!=doc["start"]+step*i for i,r in enumerate(samples,1)):
+                        raise IntegrityError("权益序列不连续")
             except (KeyError,TypeError,ValueError,ArithmeticError,RecursionError) as exc:
                 raise IntegrityError("资金或委托记录校验失败，请从备份核对") from exc
-            return dict(evidence, ok=True, revision=rev, bars=b, checksum=prev)
+            result=dict(evidence, ok=True, revision=rev, bars=b, checksum=prev)
+            if doc["mode"]=="paper":
+                result["timing"]=dict(timely=received,delayed=delayed,recovered=recovered,
+                                      maxLagMs=worst,manualControls=controls,windowMinutes=15)
+            return (doc,samples,events,result) if include else result
 
     def note(self,kind,body,run=None):
         with self.transaction(True) as db:
@@ -301,9 +324,12 @@ class Ledger:
             row = db.execute("SELECT * FROM reports WHERE id=?",(safe_id(key),)).fetchone()
             if not row:
                 raise ValueError("报告不存在")
-            body = json.loads(row["body"])
-            if digest(body)!=row["checksum"]:
-                raise IntegrityError("研究报告校验失败")
+            try:
+                body = json.loads(row["body"])
+                if not isinstance(body,dict) or body.get("id")!=key or digest(body)!=row["checksum"]:
+                    raise ValueError
+            except (ValueError,TypeError,RecursionError) as exc:
+                raise IntegrityError("研究报告校验失败") from exc
             return body
 
     def reports(self):
