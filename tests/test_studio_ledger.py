@@ -13,6 +13,7 @@ from app.studio.market import Market, SYMBOLS, HOUR, DEFAULT_RULES, atomic, boun
 from app.studio.ledger import Ledger, Conflict, IntegrityError
 from app.studio.service import Service
 from app.studio.research import simulate
+from app.studio.strategies import checked
 
 
 class LedgerTests(unittest.TestCase):
@@ -52,6 +53,34 @@ class LedgerTests(unittest.TestCase):
             self.s.create("replay",{"leverage":100})
         with self.assertRaises(Conflict):
             self.s.advance(self.key,12,revision=0)
+
+    def test_multi_book_sqlite_restart_exact_all_rows(self):
+        c=checked({"gross":40,"perAsset":20,"symbols":list(reversed(SYMBOLS))})
+        data={s:self.bars[s] for s in c["symbols"]}
+        key=self.s.create("replay",c,key="many")
+        for size in (1,7,12,29,66,1,14,90,500):
+            other=Service(self.root)
+            other.advance(key,size)
+        d,rows,ev=other.db.snapshot(key)
+        oracle=simulate(c,data,name=key)
+        self.assertEqual(ev,oracle.events)
+        self.assertEqual(rows,oracle.rows)
+        self.assertEqual(d["state"],oracle.engine.state)
+        self.assertTrue(other.verify(key)["ok"])
+
+    def test_same_study_has_stable_hash(self):
+        first,second=[self.s.db.report(self.s.study(single())) for _ in range(2)]
+        self.assertNotEqual(first["id"],second["id"])
+        for k in ("settingsHash","historyHash","eventsHash","curve","metrics"):
+            self.assertEqual(first[k],second[k])
+
+    def test_changed_future_replay_is_refused_before_first_commit(self):
+        changed=list(self.bars[BTC])
+        changed[350]=changed[350]._replace(v=11)
+        atomic(self.market.path(BTC),changed)
+        with self.assertRaisesRegex(ValueError,"回放行情校验"):
+            self.s.advance(self.key,3)
+        self.assertEqual(self.s.verify(self.key)["bars"],0)
 
     def test_concurrent_modify(self):
         barrier=threading.Barrier(2)

@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>ASTRA 星枢 · 量化工作台</title>
+<link rel="icon" type="image/svg+xml" href="css/astra.svg">
+<link rel="stylesheet" href="css/studio.css">
+</head>
+<body>
+<header class="mast">
+  <a class="brand" href="#market" aria-label="ASTRA 星枢，市场总览">
+    <svg viewBox="0 0 44 44" width="41" height="41" fill="none" aria-hidden="true">
+      <circle cx="22" cy="22" r="16.5" stroke="currentColor"/>
+      <ellipse cx="22" cy="22" rx="22" ry="7" transform="rotate(-32 22 22)" stroke="currentColor"/>
+      <path d="M22 10 24 20 33 22 24 24 22 34 20 24 11 22 20 20Z" fill="currentColor"/>
+      <circle cx="36.4" cy="10.7" r="2.7" fill="var(--mint)"/>
+    </svg>
+    <span>ASTRA<small>星 枢</small></span>
+  </a>
+  <nav id="nav" aria-label="工作区">
+    <a href="#market">市场总览</a><a href="#lab">策略研究</a><a href="#books">模拟账户</a>
+    <a href="#risk">风险与日志</a><a href="#ai">AI 观察</a>
+  </nav>
+  <div class="tools"><span class="mode"><i></i>现货模拟</span><button id="sync" class="quiet" data-action="sync">同步行情</button></div>
+</header>
+<div class="status" id="feed" aria-live="polite"></div>
+<main id="page" tabindex="-1">
+  <section class="empty"><h1>正在读取本地账本…</h1></section>
+</main>
+<footer><span>ASTRA 02　/　BITGET SPOT</span><span>本地研究与模拟 · 无真实下单权限</span><span id="legacy"></span></footer>
+<div class="notice" id="notice" hidden role="status" aria-live="polite"></div>
+<dialog id="confirm">
+  <form method="dialog"><p class="kicker">ASTRA / 确认操作</p><h2 id="question"></h2>
+    <p id="explain"></p><div class="actions end"><button value="cancel">返回</button><button id="approve" class="primary" value="yes">确认</button></div>
+  </form>
+</dialog>
+<noscript>请在浏览器中启用 JavaScript。</noscript>
+<script src="js/studio-plots.js" defer></script>
+<script src="js/studio.js" defer></script>
+</body></html>

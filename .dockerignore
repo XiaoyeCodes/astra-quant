@@ -2,6 +2,9 @@
 .env
 .env.*
 data/
+.venv/
+artifacts/
+*.sqlite3*
 octobot/
 tests/
 **/__pycache__/

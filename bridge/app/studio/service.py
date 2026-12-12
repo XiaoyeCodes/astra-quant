@@ -95,7 +95,8 @@ class Service:
         # Both inputs and the simulated instrument rules are frozen for this entire experiment.
         info=self.market.instruments()
         rules=info["rules"]
-        r=simulate(c,data,rules,a,z,key)
+        # The database key is distinct from the deterministic study order namespace.
+        r=simulate(c,data,rules,a,z)
         body=report(r,data,a,z)
         body.update(id=key,title=name,created=now_ms(),instrumentTime=info["ts"],events=r.events)
         if stress:
@@ -181,8 +182,13 @@ class Service:
                 if type(count) is not int or not 1<=count<=50000:
                     raise ValueError("推进步数仅限整数 1–50000")
                 last=(d["end"]-first)//step
-                if last>len(sample):
+                left=(d["start"]-first)//step-warmup(c)+1
+                if last>len(sample) or left<0:
                     raise DataError("回放行情不完整")
+                # Reject even an edit to the *future* part of a frozen replay before
+                # committing any changes. This hash is never a feature seen by a strategy.
+                if digest({s:v[left:last] for s,v in data.items()})!=d["historyHash"]:
+                    raise DataError("完整回放行情校验失败，不提交本批次")
                 stop=min(index+count,last)
             if stop<=index:
                 return 0
@@ -194,10 +200,6 @@ class Service:
                 rows.append(row)
                 events.extend(batch)
             d["tail"]=self._tail(data,stop,c)
-            if d["mode"]=="replay" and d["state"]["last"]==d["end"]:
-                actual=digest({s:v[(d["start"]-first)//step-warmup(c)+1:stop] for s,v in data.items()})
-                if actual!=d["historyHash"]:
-                    raise DataError("完整回放行情校验失败，不提交本批次")
             if recover and d["mode"]=="paper" and len(rows)>1:
                 d["recovered"]=d.get("recovered",0)+len(rows)
             self._commit(d,rows,events,"recover" if recover else "close")
@@ -210,6 +212,8 @@ class Service:
             if d.get("archived"):
                 raise ValueError("账户已归档")
             if action=="archive":
+                if book is not None:
+                    raise ValueError("归档仅对整个账户生效")
                 if d["mode"]=="paper" and active(d) and any(
                         b["positions"] for b in d["state"]["books"].values()):
                     raise ValueError("请先停止并核实全部持仓")

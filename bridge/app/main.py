@@ -23,9 +23,11 @@ from .config import settings
 from .octobot_client import OctoBotError
 from .security import LocalOnlyGuard
 from .state import Cockpit
+from .studio.api import Runtime, endpoints
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 cockpit = Cockpit()
+studio = Runtime(legacy=True)
 
 CONFIRM_WORD = "确认"
 
@@ -207,14 +209,17 @@ async def ws_endpoint(ws: WebSocket) -> None:
 
 @contextlib.asynccontextmanager
 async def lifespan(app):
+    await studio.start()
     await cockpit.start()
     try:
         yield
     finally:
         await cockpit.stop()
+        await studio.stop()
 
 
 routes = [
+    *endpoints(studio),
     Route("/api/health", health),
     Route("/api/state", state_endpoint),
     Route("/api/health/report", health_report),

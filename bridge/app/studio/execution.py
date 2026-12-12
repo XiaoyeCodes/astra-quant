@@ -19,7 +19,7 @@ def money(x):
 
 
 def value(book, prices):
-    return book["cash"] + sum(pos["qty"]*prices[s] for s,pos in book["positions"].items())
+    return book["cash"] + math.fsum(pos["qty"]*prices[s] for s,pos in book["positions"].items())
 
 
 def totals(state, prices):
@@ -29,7 +29,7 @@ def totals(state, prices):
         cash += book["cash"]
         for s,p in book["positions"].items():
             exposure[s] += p["qty"] * prices[s]
-    return cash + sum(exposure.values()), cash, exposure
+    return cash + math.fsum(exposure.values()), cash, exposure
 
 
 def reserved(state, book_id):

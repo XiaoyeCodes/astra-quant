@@ -3,9 +3,10 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass
+import json
 
 from .engine import Portfolio, ENGINE
-from .market import HOUR, DEFAULT_RULES, digest
+from .market import HOUR, DEFAULT_RULES, digest, encode
 from .metrics import bootstrap, performance, sampled
 from .strategies import checked, warmup
 
@@ -39,7 +40,7 @@ def simulate(c, data, rules=None, start=None, end=None, name="study", stepped=Fa
         if stepped:
             # Deliberately remove all future data, recreate the engine at irregular checkpoints.
             if i > a and (i-a)%37 == 0:
-                engine = Portfolio(c, rules, name, deepcopy(engine.state))
+                engine = Portfolio(c, rules, name, json.loads(encode(engine.state)))
             short = {s:v[i-(warmup(c)-1):i+1] for s,v in data.items()}
             row, batch = engine.step(short, warmup(c)-1)
         else:
@@ -106,10 +107,10 @@ def evaluation(c, data, rules=None, start=None, end=None):
     # Compare identical events (including rejections), balances and timestamps against truncated history.
     prefix_end = min(z,a+max(256,min(n,2000)))
     stepped = simulate(c,data,rules,a,prefix_end,stepped=True)
-    wall = stepped.rows[-1]["ts"]
-    first_events = [x for x in result.events if x["ts"] < wall]
-    truncated = [x for x in stepped.events if x["ts"] < wall]
-    parity = first_events == truncated and result.rows[:prefix_end-a] == stepped.rows
+    # A close and the following open share timestamps. Compare the exact event prefix.
+    parity = (result.events[:len(stepped.events)] == stepped.events and
+              result.rows[:prefix_end-a] == stepped.rows and
+              (prefix_end != z or len(result.events)==len(stepped.events)))
     if not parity:
         raise ValueError("逐步回放与批量结果不一致，停止生成结论")
     return dict(start=sample[a].t, end=sample[z-1].t+HOUR*c["hours"],

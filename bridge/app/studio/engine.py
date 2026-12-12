@@ -40,6 +40,14 @@ class Portfolio(SpotBroker):
         super().__init__(state if state is not None else initial(c, run_id), c, rules or DEFAULT_RULES)
         if self.state["version"] != ENGINE or self.state["id"] != run_id:
             raise ValueError("快照版本或账户不匹配")
+        # JSON sorts object keys. Processing priority is the declared portfolio order,
+        # including after a restart between two bars, never database key order.
+        keys = [spec["id"] for spec in c["books"]]
+        if set(keys) != set(self.state["books"]):
+            raise ValueError("策略清单与快照不匹配")
+        self.state["books"] = {k:self.state["books"][k] for k in keys}
+        if self.state["prices"]:
+            self.state["prices"] = {s:self.state["prices"][s] for s in c["symbols"]}
         self.step_ms = HOUR*c["hours"]
         self.clock = self.state["last"] or 0
         proof(self.state)
@@ -84,7 +92,7 @@ class Portfolio(SpotBroker):
         for k,b in st["books"].items():
             if not all_out and b["status"] != "exiting":
                 continue
-            for s,p in b["positions"].items():
+            for s,p in sorted(b["positions"].items()):
                 self.submit(k,s,"sell",p["qty"]*prices[s],prices[s],"风险退出",True)
             if not b["positions"] and b["status"] != "stopped":
                 b["status"] = "stopped"
@@ -132,7 +140,7 @@ class Portfolio(SpotBroker):
             return False
         self.cancel("持仓被动超限",buys_only=True)
         for k,b in st["books"].items():
-            for s,p in b["positions"].items():
+            for s,p in sorted(b["positions"].items()):
                 if ratios[s] < 1-1e-8:
                     total = p["qty"]*prices[s]
                     qty_value = min(total,max(total*(1-ratios[s]+0.001),self.rules[s]["min"]*1.1))

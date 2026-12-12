@@ -1,0 +1,297 @@
+"""Loopback HTTP interface for ASTRA Studio. No real account, private orders or shell endpoints."""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import csv
+import io
+import json
+import logging
+import os
+from pathlib import Path
+import secrets
+import sqlite3
+import time
+
+from starlette.applications import Starlette
+from starlette.middleware import Middleware
+from starlette.responses import FileResponse, JSONResponse, Response
+from starlette.routing import Mount, Route
+from starlette.staticfiles import StaticFiles
+
+from .. import llm
+from ..config import settings
+from ..security import LocalOnlyGuard
+from . import advisory, backup
+from .engine import ENGINE
+from .ledger import Conflict, IntegrityError
+from .market import DataError, HOUR, Market, PublicFeed, SYMBOLS, boundary, encode, now_ms
+from .service import Service, active
+from .strategies import CATALOG, default_config
+
+LOG = logging.getLogger("astra.studio")
+ROOT = Path(__file__).resolve().parents[3]
+
+
+def data_root():
+    return Path(os.environ.get("ASTRA_DATA") or os.environ.get("DATA_DIR") or ROOT/"data").resolve()
+
+
+def response(data, status=200):
+    return JSONResponse(data,status_code=status,headers={"Cache-Control":"no-store"})
+
+
+def csv_events(events):
+    target=io.StringIO(newline="")
+    fields=["seq","ts","kind","book","oid","symbol","side","qty","price","reference","cost",
+            "fee","cash","pnl","slippage","partial","reason"]
+    writer=csv.DictWriter(target,fieldnames=fields,extrasaction="ignore")
+    writer.writeheader()
+    for event in events:
+        writer.writerow({k:"'"+v if isinstance(v,str) and v.startswith(("=","+","-","@")) else v
+                         for k,v in event.items()})
+    return target.getvalue().encode("utf-8-sig")
+
+
+class Runtime:
+    """One background loop. Observations only unless a user explicitly starts a paper book."""
+
+    def __init__(self,root=None,legacy=False):
+        self.root=Path(root or data_root())
+        self.legacy=legacy
+        self.service=None
+        self.jobs={}
+        self.tasks=set()
+        self.monitor=None
+        self.error=None
+        self.last_sync=None
+        self.last_poll=None
+        self.ai=os.getenv("ASTRA_ENABLE_AI")=="1" and llm.available()
+        self.auto=os.getenv("ASTRA_AUTO_SYNC","1")=="1"
+        self.started=now_ms()
+
+    async def start(self):
+        if self.service is None:
+            self.service=await asyncio.to_thread(Service,self.root,Market(self.root,PublicFeed(settings.bitget_proxy)))
+        if self.auto and self.monitor is None:
+            self.monitor=asyncio.create_task(self._monitor())
+
+    async def stop(self):
+        if self.monitor:
+            self.monitor.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self.monitor
+            self.monitor=None
+        if self.tasks:
+            await asyncio.gather(*list(self.tasks),return_exceptions=True)
+
+    def _sync(self,days):
+        svc=self.service
+        try:
+            svc.market.sync(days)
+            self.last_sync=now_ms()
+            self.error=None
+            svc.tick()
+            advisory.score(svc)
+            svc.db.note("sync","公开行情已同步")
+            return self.last_sync
+        except Exception:
+            self.error="行情同步或对账失败，检查最新收盘时间与系统记录"
+            svc.db.note("error",self.error)
+            raise
+
+    async def _monitor(self):
+        while True:
+            try:
+                self.last_poll=now_ms()
+                runs=await asyncio.to_thread(self.service.db.runs)
+                if any(d["mode"]=="paper" and active(d) for d in runs):
+                    m=await asyncio.to_thread(self.service.market.summary)
+                    if not all(row["current"] for row in m.values()):
+                        if not self.service.market.lock.locked():
+                            await asyncio.to_thread(self._sync,30)
+                    else:
+                        await asyncio.to_thread(self.service.tick)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self.error=f"自动更新失败（{type(exc).__name__}），保留原进度"
+            await asyncio.sleep(45)
+
+    def status(self):
+        svc=self.service
+        return dict(version=ENGINE,live=False,legacy=self.legacy,auto=self.auto,now=now_ms(),
+                    started=self.started,lastSync=self.last_sync,lastPoll=self.last_poll,error=self.error,
+                    aiEnabled=self.ai,model=settings.llm_model if self.ai else None,
+                    market=svc.market.summary(),instruments=svc.market.instruments(),
+                    runs=svc.listing(),reports=svc.db.reports(),catalog=CATALOG,defaults=default_config(),
+                    notes=svc.db.notes(),radar=advisory.radar(svc.market),advice=advisory.summary(svc.db))
+
+    def queue(self,kind,fn):
+        if any(j["state"]=="running" and j["kind"]==kind for j in self.jobs.values()):
+            raise Conflict("同类任务正在运行")
+        while len(self.jobs)>=60:
+            del self.jobs[next(k for k,v in self.jobs.items() if v["state"]!="running")]
+        key=secrets.token_hex(10)
+        j=self.jobs[key]=dict(id=key,kind=kind,state="running",started=now_ms())
+
+        async def work():
+            try:
+                result=await fn()
+                j.update(state="done",value=result)
+            except (ValueError,llm.LLMError) as exc:
+                j.update(state="failed",error=str(exc)[:180] if not isinstance(exc,llm.LLMError)
+                         else "模型请求未成功，检查配置和网络")
+            except Exception as exc:
+                LOG.error("task %s: %s",kind,type(exc).__name__)
+                j.update(state="failed",error=f"{kind} 失败（{type(exc).__name__}）")
+            finally:
+                j["ended"]=now_ms()
+
+        t=asyncio.create_task(work())
+        self.tasks.add(t)
+        t.add_done_callback(self.tasks.discard)
+        return {"job":key}
+
+    def chart(self,sym,hours,count):
+        if sym not in SYMBOLS or hours not in (1,4,24) or not 10<=count<=1000:
+            raise ValueError("行情参数不正确")
+        data=self.service.market.data([sym],hours)[sym]
+        return dict(symbol=sym,hours=hours,rows=data[-count:])
+
+    def _backup(self):
+        path=self.root/"studio"/"backups"/f"astra-{now_ms()}.zip"
+        backup.backup(self.service,path)
+        self.service.db.note("backup",path.name)
+        return path.name
+
+    async def dispatch(self,request):
+        svc=self.service
+        p=request.path_params["path"]
+        args=request.query_params
+        thread=asyncio.to_thread
+        if request.method=="GET":
+            key=args.get("id")
+            if p=="health":
+                return {"ok":True,"engine":ENGINE,"mode":"simulation","live":False}
+            if p=="status":
+                result=await thread(self.status)
+                result["jobs"]=list(self.jobs.values())[-10:]
+                return result
+            if p=="chart":
+                return await thread(self.chart,args.get("symbol"),int(args.get("hours","1")),int(args.get("n","180")))
+            if p=="job" and key in self.jobs:
+                return self.jobs[key]
+            if p=="account":
+                return await thread(svc.detail,key)
+            if p=="verify":
+                return await thread(svc.verify,key)
+            if p=="report":
+                doc=await thread(svc.db.report,key)
+                doc["events"]=doc["events"][-200:]
+                return doc
+            if p=="export":
+                if args.get("type")=="report":
+                    doc=await thread(svc.db.report,key)
+                else:
+                    meta,rows,events=await thread(svc.db.snapshot,key)
+                    doc={"run":meta,"curve":rows,"events":events,
+                         "verification":await thread(svc.verify,key)}
+                csv_mode=args.get("format")=="csv"
+                data=await thread(csv_events,doc["events"]) if csv_mode else await thread(encode,doc)
+                suffix="csv" if csv_mode else "json"
+                return Response(data,media_type="text/csv" if csv_mode else "application/json",
+                                headers={"Content-Disposition":f'attachment; filename="astra-{key}.{suffix}"',
+                                         "Cache-Control":"no-store"})
+        elif request.method=="POST":
+            data=bytearray()
+            async for chunk in request.stream():
+                data.extend(chunk)
+                if len(data)>32768:
+                    raise ValueError("请求过大")
+            try:
+                b=json.loads(data)
+            except (ValueError,UnicodeError,RecursionError):
+                raise ValueError("需要 JSON 对象") from None
+            if not isinstance(b,dict) or any(k in b for k in ("live","secret","apiKey","leverage")):
+                raise ValueError("只接受模拟交易请求")
+            key=b.get("id")
+            if p=="sync":
+                return self.queue("sync",lambda:thread(self._sync,b.get("days",90)))
+            if p=="study":
+                if type(b.get("stress",False)) is not bool:
+                    raise ValueError("验证选项无效")
+                return self.queue("study",lambda:thread(svc.study,b.get("config"),b.get("name",""),
+                                                       b.get("start"),b.get("end"),b.get("stress",False)))
+            if p=="create":
+                if not key or b.get("mode") not in ("paper","replay"):
+                    raise ValueError("需要唯一编号及模拟类型")
+                if b["mode"]=="paper" and b.get("confirm")!="模拟":
+                    raise ValueError("请明确确认公开行情模拟")
+                return {"id":await thread(svc.create,b["mode"],b.get("config"),b.get("name",""),
+                                          b.get("start"),b.get("end"),key)}
+            if p=="control":
+                action=b.get("action")
+                revision=b.get("revision")
+                if type(revision) is not int:
+                    raise ValueError("缺少账户版本号")
+                if action in ("halt","archive","recover") and b.get("confirm")!="确认":
+                    raise ValueError("需要再次确认")
+                if action in ("advance","recover"):
+                    d=await thread(svc.db.read,key)
+                    if (action=="recover")!=(d["mode"]=="paper"):
+                        raise ValueError("该操作与账户类型不符")
+                    return {"steps":await thread(svc.advance,key,b.get("count",1),revision,action=="recover")}
+                await thread(svc.control,key,action,b.get("book"),revision)
+                return {"ok":True}
+            if p=="backup":
+                return self.queue("backup",lambda:thread(self._backup))
+            if p=="observe" and self.ai and b.get("confirm")=="发送公开行情":
+                return self.queue("observe",lambda:advisory.observe(svc))
+        return response({"error":"没有此操作或该功能未启用"},404)
+
+    async def handle(self,request):
+        try:
+            result=await self.dispatch(request)
+            return result if isinstance(result,Response) else response(result)
+        except (IntegrityError,Conflict) as exc:
+            return response({"error":str(exc)},409)
+        except (ValueError,TypeError,KeyError,OverflowError,RecursionError) as exc:
+            msg=str(exc) if type(exc) in (ValueError,) or isinstance(exc,DataError) else "请求参数或数据格式有误"
+            return response({"error":msg[:180]},400)
+        except (sqlite3.Error,OSError) as exc:
+            return response({"error":f"本地存储异常（{type(exc).__name__}），请核实账本"},503)
+
+
+def endpoints(runtime):
+    async def home(request):
+        return FileResponse(Path(settings.web_dir)/"studio.html",headers={
+            "Cache-Control":"no-store","X-Frame-Options":"DENY",
+            "Content-Security-Policy":"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                                      "connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"})
+    return [Route("/api/v2/{path:str}",runtime.handle,methods=["GET","POST"]),
+            Route("/studio.html",home),Route("/studio",home)]
+
+
+def create_app(root=None):
+    runtime=Runtime(root)
+
+    @contextlib.asynccontextmanager
+    async def lifespan(app):
+        await runtime.start()
+        try:
+            yield
+        finally:
+            await runtime.stop()
+
+    routes=endpoints(runtime)
+    routes.append(Route("/",routes[-1].endpoint))
+    for folder in ("css","js","fonts"):
+        routes.append(Mount("/"+folder,app=StaticFiles(directory=Path(settings.web_dir)/folder),name=folder))
+    app=Starlette(lifespan=lifespan,routes=routes,middleware=[
+        Middleware(LocalOnlyGuard,allowed_hosts={"localhost","127.0.0.1","::1"})])
+    app.state.runtime=runtime
+    return app
+
+
+app=create_app()

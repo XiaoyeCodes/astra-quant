@@ -21,7 +21,7 @@ SYMBOLS = ("BTCUSDT", "ETHUSDT", "SOLUSDT")
 DEFAULT_RULES = {
     "BTCUSDT": {"price": 2, "size": 6, "min": 5.0},
     "ETHUSDT": {"price": 2, "size": 4, "min": 5.0},
-    "SOLUSDT": {"price": 2, "size": 3, "min": 5.0},
+    "SOLUSDT": {"price": 2, "size": 4, "min": 5.0},
 }
 
 

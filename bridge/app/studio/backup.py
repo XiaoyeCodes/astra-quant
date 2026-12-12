@@ -1,0 +1,97 @@
+"""Only archive the V2 ledger and public inputs. Restore to a NEW data root."""
+from __future__ import annotations
+
+from hashlib import sha256
+from pathlib import Path
+import json
+import os
+import tempfile
+import zipfile
+
+from .ledger import IntegrityError, Ledger
+from .market import SYMBOLS, Market, encode, now_ms
+
+
+def files():
+    return {"astra.sqlite3", "market/instruments.json"} | {f"market/{sym}.json" for sym in SYMBOLS}
+
+
+def check_database(path):
+    db=Ledger(path)
+    with db.transaction() as conn:
+        if conn.execute("PRAGMA integrity_check").fetchone()[0]!="ok":
+            raise IntegrityError("备份数据库不完整")
+        reports=[r[0] for r in conn.execute("SELECT id FROM reports")]
+    for d in db.runs():
+        db.verify(d["id"])
+    for key in reports:
+        db.report(key)
+
+
+def backup(service, destination):
+    dest=Path(destination)
+    dest.parent.mkdir(parents=True,exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=dest.parent) as folder:
+        tmp=Path(folder)
+        db=tmp/"astra.sqlite3"
+        with service.lock, service.market._read_lock:
+            service.db.backup(db)
+            check_database(db)
+            inputs=[("astra.sqlite3",db)]
+            for sym in SYMBOLS:
+                src=service.market.path(sym)
+                if not src.exists():
+                    src=service.root/"candles"/f"{sym}_1h.json"
+                if src.exists():
+                    inputs.append((f"market/{sym}.json",src))
+            rules=service.market.folder/"instruments.json"
+            if rules.exists():
+                inputs.append(("market/instruments.json",rules))
+            manifest={"schema":1,"created":now_ms(),"hashes":{}}
+            with zipfile.ZipFile(tmp/"snapshot.zip","w",zipfile.ZIP_DEFLATED,compresslevel=3) as z:
+                for name,path in inputs:
+                    data=path.read_bytes()
+                    manifest["hashes"][name]=sha256(data).hexdigest()
+                    z.writestr(name,data)
+                z.writestr("manifest.json",encode(manifest))
+        # Avoid replacing an existing backup, including on Windows.
+        with dest.open("xb") as fp:
+            with (tmp/"snapshot.zip").open("rb") as stream:
+                while chunk:=stream.read(1024*1024):
+                    fp.write(chunk)
+            fp.flush()
+            os.fsync(fp.fileno())
+    return manifest
+
+
+def restore(archive, destination):
+    dest=Path(destination)
+    if dest.exists():
+        raise ValueError("恢复目录已存在。选择全新路径，避免覆盖当前账户")
+    dest.parent.mkdir(parents=True,exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=dest.parent) as folder:
+        root=Path(folder)/"verify"
+        (root/"studio"/"market").mkdir(parents=True)
+        with zipfile.ZipFile(archive) as z:
+            names=z.namelist()
+            if ("manifest.json" not in names or len(names)!=len(set(names))
+                    or set(names)-files()-{"manifest.json"} or "astra.sqlite3" not in names
+                    or sum(i.file_size for i in z.infolist())>2_000_000_000):
+                raise IntegrityError("文件清单异常")
+            manifest=json.loads(z.read("manifest.json"))
+            if manifest.get("schema")!=1 or set(manifest["hashes"])!=set(names)-{"manifest.json"}:
+                raise IntegrityError("快照版本或清单不匹配")
+            for name,checksum in manifest["hashes"].items():
+                data=z.read(name)
+                if sha256(data).hexdigest()!=checksum:
+                    raise IntegrityError("快照校验不符")
+                (root/"studio"/name).write_bytes(data)
+        check_database(root/"studio"/"astra.sqlite3")
+        market=Market(root)
+        for sym in SYMBOLS:
+            market.read(sym)
+        market.instruments()
+        if dest.exists():
+            raise ValueError("目标目录已存在")
+        root.rename(dest)
+    return dest

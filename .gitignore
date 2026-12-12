@@ -1,4 +1,10 @@
 .env
+.venv/
+artifacts/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.pid
 data/
 octobot/logs/
 octobot/tentacles/
