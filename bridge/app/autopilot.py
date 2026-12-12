@@ -262,7 +262,7 @@ class StrategyDesk:
         if self.cfg.get("stopped") and self.cfg["stopped"].get("verified") is not True:
             return "停止结果未核实，请检查账户并重试停止"
         if self.cfg.get("reconcile"):
-            return "账户权益跳变，请先停止并核实账户"
+            return "账户待核实，请先停止并核对余额、持仓与挂单"
         if self._switch_busy:
             return "切换操作正在执行"
         if self.switching:
@@ -618,13 +618,15 @@ class StrategyDesk:
             self._stopping = True  # set before the task starts so the next poll does not fire twice
             self._stop_task = asyncio.create_task(self.execute_stop(rule=rule))
             return
-        # a paused OctoBot reports no portfolio and no orders: its backup stop-loss fired first
-        blind = armed and not settling and not live and not c.oct_orders and not self.switching
+        # Empty holdings or an unavailable valuation cannot prove a stop or liquidation.
+        # A marker written by the engine follows a different, verified path above.
+        blind = not settling and not live and not self.switching and not self._stopping
         self._blind = self._blind + 1 if blind else 0
         if self._blind >= PAUSED_CONFIRM_POLLS:
-            self._blind = 0
-            self._stopping = True
-            self._stop_task = asyncio.create_task(self.record_backup_stop())
+            if not self.cfg.get("reconcile") and not self.cfg.get("stopped"):
+                self.cfg["reconcile"] = "连续无法读取模拟盘净值，停止结果未知。已阻止切换，请核实持仓、挂单和备用保护。"
+                self.save()
+                c.add_log("risk", self.cfg["reconcile"])
             return
         if fresh_connection or self._automation_key is None:
             await self._sync_safety_net()
@@ -678,13 +680,7 @@ class StrategyDesk:
             return None
         return dict(marker, ts=ts)
 
-    async def record_backup_stop(self, marker: dict | None = None) -> None:
-        if marker:
-            await self._record_octobot_stop(marker)
-        else:
-            await self._record_paused_stop()
-
-    async def _record_octobot_stop(self, marker: dict) -> None:
+    async def record_backup_stop(self, marker: dict) -> None:
         """OctoBot cancelled, sold, waited for the paper save and restarted on 观望: record and verify."""
         c = self.c
         base = self.cfg.get("baseline") or {}
@@ -697,19 +693,26 @@ class StrategyDesk:
                                "rule": "base", "ruleLabel": RULE_LABELS["base"]}
         self.save()
         c.add_log("risk", f"OctoBot 内置备用止损已在 {datetime.fromtimestamp(marker['ts'] / 1000, RISK_TZ):%m-%d %H:%M} "
-                          f"触发（−{backup_pct(pct):g}%，桥接服务当时没有运行）：已撤单、卖出持币并切换到观望。正在核实")
+                          f"触发（−{backup_pct(pct):g}%）。正在核实挂单、持仓和观望配置")
         try:
             status = {"known": False, "orders": None, "leftovers": {}, "equity": None}
+            clean = 0
             for _ in range(10):  # OctoBot just restarted: wait until it can value the holdings
                 await asyncio.sleep(6)
                 try:
                     status = await self._liquidation_status(quote)
                 except octo.OctoBotError:
+                    clean = 0
                     continue
-                if status["known"]:
+                live = c.oct_equity_live
+                ok = (status["known"] and not status["orders"] and not status["leftovers"]
+                      and c.profile.get("id") == IDLE_PROFILE and live
+                      and abs(live - status["equity"]) <= .01 and c._mode() == "paper")
+                clean = clean + 1 if ok else 0
+                if clean >= 2:
                     break
             on_idle = c.profile.get("id") == IDLE_PROFILE
-            verified = status["known"] and not status["orders"] and not status["leftovers"] and on_idle
+            verified = clean >= 2
             problem = None
             if not status["known"]:
                 problem = "无法读取 OctoBot 持仓，未能确认是否全部卖出"
@@ -719,6 +722,10 @@ class StrategyDesk:
                 problem = "仍有持币未卖出：" + "、".join(f"{k} {v:g}" for k, v in status["leftovers"].items())
             elif not on_idle:
                 problem = f"OctoBot 没有切换到观望（当前 {c.profile.get('id')}）"
+            elif not verified:
+                problem = "未能连续两次核实模拟盘余额、持仓和状态"
+            else:
+                self.cfg.pop("reconcile", None)
             equity = status.get("equity")
             loss = (1 - equity / base["equity"]) * 100 if equity and base.get("equity") else None
             self.cfg["stopped"].update(verified=verified, problem=problem, finalEquity=equity, equity=equity, loss=loss)
@@ -729,28 +736,6 @@ class StrategyDesk:
                 c.add_log("risk", f"备用止损未完全执行：{problem}。请到 OctoBot 检查并手动处理")
         finally:
             self._automation_key = None
-            self._stopping = False
-
-    async def _record_paused_stop(self) -> None:
-        """Older OctoBot path (or a trader paused by hand): cancelled, sold and paused; park on 观望."""
-        c = self.c
-        base = self.cfg.get("baseline") or {}
-        pct = self.cfg["stopLoss"].get(self.cfg["scheme"], 0)
-        c.add_log("risk", f"OctoBot 已暂停交易且不再报告资产：判断为 OctoBot 内置备用止损已触发（−{backup_pct(pct):g}%），"
-                          "挂单已撤销、持币已卖出")
-        self.cfg["stopped"] = {"ts": now_ms(), "equity": None, "baseline": base.get("equity"), "pct": pct,
-                               "loss": None, "scheme": self.cfg["scheme"], "by": "octobot", "verified": None,
-                               "problem": "OctoBot 已暂停，无法再读取持仓，请到 OctoBot 的 Portfolio 页面确认已全部卖出"}
-        self.save()
-        try:
-            await octo.save_automations(automation_config())
-            await octo.start_automations()
-            await octo.select_profile(IDLE_PROFILE)
-            self._automation_key = None
-            c.add_log("risk", "已把 OctoBot 配置改为「观望」，之后重启也不会恢复交易")
-        except octo.OctoBotError as err:
-            c.add_log("risk", f"无法把 OctoBot 改为观望：{err}。请在 OctoBot 中手动选择“ASTRA · 观望”")
-        finally:
             self._stopping = False
 
     async def _liquidation_status(self, quote: str) -> dict:

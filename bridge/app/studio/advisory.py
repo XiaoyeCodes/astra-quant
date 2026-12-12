@@ -12,13 +12,13 @@ BTC = "BTCUSDT"
 
 
 def radar(market):
-    bars = market.read(BTC)
-    if len(bars)<200:
-        return None
-    sample=bars[-200:]
     try:
+        bars = market.read(BTC)
+        if len(bars)<200:
+            return None
+        sample=bars[-200:]
         result=regime.analyse(sample)
-    except (ValueError,ArithmeticError):
+    except (ValueError,ArithmeticError,OSError):
         return None
     return dict(result,asOf=sample[-1].t+HOUR,current=sample[-1].t+HOUR==boundary())
 

@@ -182,7 +182,7 @@ class StopLossTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0)
             self.assertEqual(len(self.stops), 1)
 
-    async def test_backup_stop_detected_when_octobot_paused_itself(self):
+    async def test_missing_equity_is_not_proof_of_a_backup_stop(self):
         fake = FakeOctoBot()
         self.use(fake)
         self.desk._connected_at = 0
@@ -190,11 +190,10 @@ class StopLossTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(self.desk, "_sync_safety_net", self._noop):
             for _ in range(5):
                 await self.desk.on_octobot_sync(False)
-            await self.desk._stop_task
-        stopped = self.desk.cfg["stopped"]
-        self.assertEqual(stopped["by"], "octobot")
-        self.assertIsNone(stopped["verified"])
-        self.assertEqual(fake.calls[-1], ("select", "astra_idle"))
+        self.assertIsNone(self.desk.cfg["stopped"])
+        self.assertIn("停止结果未知",self.desk.cfg["reconcile"])
+        self.assertIn("核实",self.desk.block_reason())
+        self.assertEqual(fake.calls,[])
 
     async def _gap(self, before, after, polls=4):
         """OctoBot drops out and comes back; returns after the settling minute and a few polls."""

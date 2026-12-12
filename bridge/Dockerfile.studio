@@ -1,0 +1,15 @@
+FROM python:3.13-slim
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_DISABLE_PIP_VERSION_CHECK=1
+WORKDIR /srv/astra
+COPY bridge/requirements-studio.txt ./
+RUN python -m pip install --no-cache-dir -r requirements-studio.txt
+COPY bridge/app/__init__.py bridge/app/config.py bridge/app/security.py bridge/app/llm.py bridge/app/regime.py ./app/
+COPY bridge/app/studio/ ./app/studio/
+COPY web/studio.html ./web/
+COPY web/css/astra.svg web/css/studio.css ./web/css/
+COPY web/js/studio.js web/js/studio-plots.js ./web/js/
+COPY web/fonts/ ./web/fonts/
+ENV WEB_DIR=/srv/astra/web ASTRA_DATA=/srv/astra/data
+EXPOSE 8090
+HEALTHCHECK --interval=25s --timeout=6s --start-period=15s --retries=3 CMD python -c "import json,urllib.request;assert json.load(urllib.request.urlopen('http://127.0.0.1:8090/api/v2/health',timeout=4))['live'] is False"
+CMD ["python","-m","uvicorn","app.studio.api:app","--host","0.0.0.0","--port","8090","--workers","1","--no-proxy-headers","--no-access-log"]

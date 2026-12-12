@@ -9,6 +9,7 @@ import tempfile
 import zipfile
 
 from .ledger import IntegrityError, Ledger
+from .demo import validate_journal
 from .market import SYMBOLS, Market, encode, now_ms
 
 
@@ -26,6 +27,7 @@ def check_database(path):
         db.verify(d["id"])
     for key in reports:
         db.report(key)
+    validate_journal(db)
 
 
 def backup(service, destination):

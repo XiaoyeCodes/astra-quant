@@ -1,0 +1,205 @@
+"""ASTRA local studio. No dotenv loading. All administrative commands use local files."""
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import sqlite3
+import sys
+import threading
+import time
+import webbrowser
+
+ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT/"bridge"))
+from app.studio.engine import ENGINE
+from app.studio.instance import Lease, InUse
+from app.studio.market import HOUR, Market, PublicFeed, atomic, now_ms
+from app.studio.service import Service
+from app.studio.strategies import checked
+from app.studio import backup
+
+
+def owner(root):
+    return root/"studio"/"owner.json"
+
+
+def running(root):
+    try:
+        cfg=json.loads(owner(root).read_text(encoding="utf-8"))
+        if (not re.fullmatch("[a-f0-9]{32}",cfg["id"]) or type(cfg["port"]) is not int
+                or not 1024<=cfg["port"]<=65535):
+            return None
+        client=http.client.HTTPConnection("127.0.0.1",cfg["port"],timeout=2)
+        try:
+            client.request("GET","/api/v2/health")
+            result=json.loads(client.getresponse().read(4096))
+            if (result.get("mode")=="simulation" and result.get("live") is False
+                    and result.get("instance")==cfg["id"]):
+                return cfg
+        finally:
+            client.close()
+    except (OSError,ValueError,TypeError,KeyError,AttributeError,http.client.HTTPException):
+        pass
+    return None
+
+
+def stop(root,info):
+    if not info:
+        print("未找到可验证的本机工作台进程。没有终止任何进程。")
+        return
+    key=info["id"]
+    mark=owner(root).with_name(f"stop-{key}.flag")
+    mark.touch()
+    for _ in range(300):
+        # Windows may hold a short delete-pending handle. Avoid reopening the
+        # management file as the service removes it.
+        if not owner(root).exists():
+            print("本机工作台已停止。")
+            return
+        time.sleep(.2)
+    raise RuntimeError("已请求正常关闭。服务仍可能在等待后台任务完成，请稍后检查 status。")
+
+
+def serve(root,args):
+    import uvicorn
+    from app.studio.api import create_app
+    current=running(root)
+    if current:
+        print("工作台正在运行",current["url"])
+        if args.open:
+            webbrowser.open(f"http://127.0.0.1:{current['port']}/")
+        return
+    if not 1024<=args.port<=65535:
+        raise ValueError("端口应在 1024–65535 之间")
+    app=create_app(root)
+    runtime=app.state.runtime
+    if args.manual:
+        runtime.auto=False
+    url=f"http://127.0.0.1:{args.port}/"
+    key=runtime.instance
+    info=dict(id=key,pid=os.getpid(),url=url,port=args.port,engine=ENGINE,started=now_ms())
+    mark=owner(root).with_name(f"stop-{key}.flag")
+    server=uvicorn.Server(uvicorn.Config(app,host="127.0.0.1",port=args.port,workers=1,
+                           proxy_headers=False,access_log=False,log_level="warning"))
+    done=threading.Event()
+
+    def watch():
+        try:
+            while not server.started:
+                if done.wait(.1):
+                    return
+            atomic(owner(root),info)
+            print("ASTRA 现货研究与模拟",url,flush=True)
+            print("本机服务运行中。关闭前请使用 Ctrl+C 或 stop-studio.bat。",flush=True)
+            if args.open:
+                webbrowser.open(url)
+            while not done.wait(.3):
+                if mark.is_file() or not owner(root).exists():
+                    server.should_exit=True
+                    return
+        except Exception as exc:
+            print("服务管理文件异常",type(exc).__name__,file=sys.stderr)
+            server.should_exit=True
+
+    thread=threading.Thread(target=watch,name="astra-studio-owner",daemon=True)
+    thread.start()
+    try:
+        server.run()
+        if not server.started:
+            raise RuntimeError("服务启动失败，请检查日志、数据目录和端口占用")
+    finally:
+        done.set()
+        thread.join(timeout=3)
+        mark.unlink(missing_ok=True)
+        for _ in range(30):
+            try:
+                if json.loads(owner(root).read_text(encoding="utf-8")).get("id")==key:
+                    owner(root).unlink(missing_ok=True)
+                break
+            except FileNotFoundError:
+                break
+            except PermissionError:
+                time.sleep(.1)
+
+
+def command(args):
+    root=args.data.resolve()
+    if args.command=="serve":
+        serve(root,args)
+    elif args.command=="status":
+        info=running(root)
+        if info:
+            print("正在运行",info["url"],"PID",info["pid"],"仅模拟")
+        else:
+            print("未检测到由本机脚本启动的工作台。")
+    elif args.command=="stop":
+        stop(root,running(root))
+    elif args.command=="restore":
+        print("已恢复到新目录",backup.restore(args.archive,args.to))
+    elif args.command=="sync":
+        with Lease(root):
+            market=Market(root,PublicFeed(os.environ.get("BITGET_PROXY","")))
+            print(json.dumps(market.sync(args.days),ensure_ascii=False,indent=2))
+    elif args.command=="study":
+        c=checked(json.loads(args.config.read_text(encoding="utf-8-sig")) if args.config else {})
+        with Lease(root):
+            service=Service(root)
+            x=service.market.data(c["symbols"],c["hours"])[c["symbols"][0]]
+            last=x[-1].t+c["hours"]*HOUR
+            first=last-args.days*24*HOUR if args.days else None
+            key=service.study(c,args.name,first,last,stress=args.stress)
+            doc=service.db.report(key)
+            print(json.dumps({"id":key,"report":"#report/"+key,"metrics":doc["metrics"]},ensure_ascii=False,indent=2))
+    elif args.command in ("backup","verify"):
+        if not (root/"studio"/"astra.sqlite3").is_file():
+            raise ValueError("当前数据目录没有工作台账本")
+        service=Service(root)
+        if args.command=="backup":
+            with Lease(root):
+                target=args.out or (root/"studio"/"backups"/f"astra-{now_ms()}.zip")
+                backup.backup(service,target)
+                print("备份完成",target)
+        else:
+            backup.check_database(service.db.path)
+            checks=[service.verify(d["id"]) for d in service.db.runs()]
+            print(json.dumps({"ok":True,"runs":checks,"reports":len(service.db.reports())},ensure_ascii=False,indent=2))
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--data",type=Path,default=Path(os.getenv("ASTRA_DATA") or ROOT/"data"))
+    sub=p.add_subparsers(dest="command",required=True)
+    a=sub.add_parser("serve",help="bind only to 127.0.0.1")
+    a.add_argument("--port",type=int,default=8090)
+    a.add_argument("--open",action="store_true",help="open the default browser after startup")
+    a.add_argument("--manual",action="store_true",help="disable automatic feed refresh for forward simulations")
+    sub.add_parser("status")
+    sub.add_parser("stop")
+    sub.add_parser("verify")
+    a=sub.add_parser("sync")
+    a.add_argument("--days",type=int,default=90)
+    a=sub.add_parser("study")
+    a.add_argument("--config",type=Path)
+    a.add_argument("--days",type=int,default=0)
+    a.add_argument("--name",default="离线研究")
+    a.add_argument("--stress",action="store_true")
+    a=sub.add_parser("backup")
+    a.add_argument("--out",type=Path)
+    a=sub.add_parser("restore")
+    a.add_argument("archive",type=Path)
+    a.add_argument("--to",type=Path,required=True)
+    try:
+        command(p.parse_args())
+    except (ValueError,OSError,RuntimeError,sqlite3.Error,ImportError) as exc:
+        print(f"ASTRA · {type(exc).__name__} · {exc}",file=sys.stderr)
+        raise SystemExit(1)
+
+
+if __name__=="__main__":
+    main()

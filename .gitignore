@@ -1,5 +1,6 @@
 .env
 .venv/
+.venv-studio/
 artifacts/
 *.sqlite3
 *.sqlite3-wal

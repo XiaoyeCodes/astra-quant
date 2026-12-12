@@ -117,6 +117,9 @@ def story(c) -> dict:
                 "next": "打开设置 → 系统体检查看处理办法"}
     if cfg.get("stopped"):
         return _stopped_story(cfg["stopped"], quote)
+    if cfg.get("reconcile"):
+        return {"tone": "bad", "kind": "unknown", "title": "账户状态待核实",
+                "lines": [cfg["reconcile"]], "next": "暂停策略切换，核实持仓、余额与挂单后重试停止"}
     if c.profile.get("id") == IDLE_PROFILE:
         lines = ["策略不再开新单。观望可能保留持仓，请核实余额与挂单。"]
         if sw_line:

@@ -8,7 +8,7 @@ import json
 import re
 import sqlite3
 
-from .execution import proof
+from .execution import proof, money
 from .market import encode, digest, now_ms
 
 SCHEMA = """
@@ -31,6 +31,11 @@ CREATE TABLE IF NOT EXISTS forecasts(
     id TEXT PRIMARY KEY, sym TEXT NOT NULL, ts INTEGER NOT NULL, body TEXT NOT NULL,
     result TEXT
 );
+CREATE TABLE IF NOT EXISTS demo_log(
+    client TEXT NOT NULL, revision INTEGER NOT NULL, ts INTEGER NOT NULL,
+    body TEXT NOT NULL, fingerprint TEXT NOT NULL,
+    PRIMARY KEY(client,revision)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS reports(
     id TEXT PRIMARY KEY, created INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,
     checksum TEXT NOT NULL
@@ -69,7 +74,8 @@ def reconcile(state, events):
     """Independent cash + quantity reconstruction from immutable fills."""
     proof(state)
     balances = {k:b["initial"] for k,b in state["books"].items()}
-    amounts, active, fees, fills = {}, {}, {}, {}
+    amounts, basis, active, fees, fills, turnover, realized = {}, {}, {}, {}, {}, {}, {}
+    seen=set()
     sequence = 0
     for ev in events:
         sequence += 1
@@ -80,22 +86,46 @@ def reconcile(state, events):
             continue
         oid, k, sym = ev["oid"],ev["book"],ev["symbol"]
         if kind == "order":
-            if oid in active:
+            if oid in seen or k not in balances or ev["qty"]<=0:
                 raise IntegrityError("重复委托编号")
+            seen.add(oid)
             active[oid] = ev
             continue
         order = active.get(oid)
         if not order or (order["book"],order["symbol"],order["side"]) != (k,sym,ev["side"]):
             raise IntegrityError("回报与委托不匹配")
         if kind != "fill":
+            if abs(ev["qty"]-order["qty"]) > 1e-9:
+                raise IntegrityError("撤销或拒单数量不符")
             del active[oid]
             continue
         sign = 1 if ev["side"]=="buy" else -1
         if ev["qty"] <= 0 or ev["qty"] > order["qty"]+1e-9 or abs(ev["price"]*ev["qty"]-ev["cost"])>1e-7:
             raise IntegrityError("成交与委托数量或金额不符")
-        if not ev["partial"]:
+        residual=round(order["qty"]-ev["qty"],10)
+        if bool(ev["partial"]) != (residual>0) or ev["fee"] < 0 or ev["price"] <= 0:
+            raise IntegrityError("部分成交或费用记录不符")
+        if ev["partial"]:
+            active[oid]=dict(order,qty=residual)
+        else:
             del active[oid]
+        old_cost=basis.get((k,sym),0)
+        if sign==1:
+            if ev["pnl"] is not None:
+                raise IntegrityError("买入不应计入已实现收益")
+            basis[k,sym]=money(old_cost+ev["cost"]+ev["fee"])
+        else:
+            held=amounts.get((k,sym),0)
+            if held<ev["qty"]-1e-10 or not held:
+                raise IntegrityError("卖出超过已成交持仓")
+            part=money(old_cost*ev["qty"]/held)
+            pnl=money(ev["cost"]-ev["fee"]-part)
+            if ev["pnl"] is None or abs(pnl-ev["pnl"])>1e-6:
+                raise IntegrityError("卖出收益与含费成本不符")
+            realized[k]=money(realized.get(k,0)+pnl)
+            basis[k,sym]=money(old_cost-part)
         amounts[k,sym] = round(amounts.get((k,sym),0)+sign*ev["qty"],10)
+        turnover[k]=money(turnover.get(k,0)+ev["cost"])
         fees[k] = round(fees.get(k,0)+ev["fee"],8)
         fills[k] = fills.get(k,0)+1
         balances[k] = round(balances[k]-sign*ev["cost"]-ev["fee"],8)
@@ -103,12 +133,18 @@ def reconcile(state, events):
             raise IntegrityError("逐笔现金或头寸不符")
     if state["seq"] != sequence or set(active) != {o["oid"] for o in state["pending"]}:
         raise IntegrityError("账本事件数或在途单不符")
+    if len(seen)!=state["counter"] or any(any(active[o["oid"]].get(key)!=val for key,val in o.items())
+                                          for o in state["pending"]):
+        raise IntegrityError("在途单字段或委托计数不一致")
     for key,b in state["books"].items():
         if (abs(balances[key]-b["cash"]) > 1e-5 or abs(fees.get(key,0)-b["fees"]) > 1e-5
-                or fills.get(key,0) != b["fills"]):
+                or abs(realized.get(key,0)-b["realized"])>1e-5
+                or abs(turnover.get(key,0)-b["turnover"])>1e-5 or fills.get(key,0)!=b["fills"]):
             raise IntegrityError("成交记录无法还原账户现金")
         for s in set(b["positions"]) | {sym for k,sym in amounts if k==key}:
-            if abs(amounts.get((key,s),0)-b["positions"].get(s,{}).get("qty",0))>1e-9:
+            pos=b["positions"].get(s,{})
+            if (abs(amounts.get((key,s),0)-pos.get("qty",0))>1e-9
+                    or abs(basis.get((key,s),0)-pos.get("basis",0))>1e-5):
                 raise IntegrityError("成交记录无法还原持仓")
     return {"events":sequence,"fills":sum(fills.values()),"pending":len(active),"cash":balances}
 
@@ -147,7 +183,12 @@ class Ledger:
         row = db.execute("SELECT * FROM runs WHERE id=?",(safe_id(key),)).fetchone()
         if not row:
             raise ValueError("账户不存在")
-        doc = json.loads(row["document"])
+        try:
+            doc=json.loads(row["document"])
+            if not isinstance(doc,dict) or not {"id","revision","mode","state","config","chain"}<=doc.keys():
+                raise ValueError
+        except (ValueError,TypeError,RecursionError):
+            raise IntegrityError("快照无法解析，拒绝继续执行") from None
         if (doc["id"]!=key or digest(doc)!=row["checksum"] or row["revision"]!=doc["revision"]
                 or doc["mode"]!=row["mode"]):
             raise IntegrityError("快照校验失败，拒绝继续执行")
@@ -161,6 +202,17 @@ class Ledger:
         with self.transaction() as db:
             return [self._read(db,row[0]) for row in db.execute("SELECT id FROM runs ORDER BY changed DESC")]
 
+    def scan(self):
+        """Fault isolation for the monitor only. Backup/restore still require every run to verify."""
+        valid,invalid=[],[]
+        with self.transaction() as db:
+            for row in db.execute("SELECT id FROM runs ORDER BY changed DESC"):
+                try:
+                    valid.append(self._read(db,row["id"]))
+                except (ValueError,TypeError,KeyError):
+                    invalid.append(row["id"])
+        return valid,invalid
+
     def commit(self, doc, rows, events, action):
         key = safe_id(doc["id"])
         proof(doc["state"])
@@ -171,8 +223,8 @@ class Ledger:
             if revision != (existing[0] if existing else 0):
                 raise Conflict("账户已变化，请刷新后重试")
             last = self._read(db,key) if existing else None
-            if last and digest([last[k] for k in ("rules","config","mode","start")]) != digest(
-                    [doc[k] for k in ("rules","config","mode","start")]):
+            fixed=("version","created","rules","config","mode","start","end","historyHash","benchmark","base")
+            if last and digest([last[k] for k in fixed]) != digest([doc[k] for k in fixed]):
                 raise IntegrityError("账户执行规则应保持不变")
             prev_seq = last["state"]["seq"] if last else 0
             prev_bars = last["state"]["bars"] if last else 0
@@ -225,7 +277,10 @@ class Ledger:
             if (prev!=doc["chain"] or rev!=doc["revision"] or a!=len(values) or b!=len(bars)
                     or b!=doc["state"]["bars"]):
                 raise IntegrityError("快照与流水不一致")
-            evidence = reconcile(doc["state"],(json.loads(e) for e in values))
+            try:
+                evidence = reconcile(doc["state"],(json.loads(e) for e in values))
+            except (KeyError,TypeError,ValueError,ArithmeticError,RecursionError) as exc:
+                raise IntegrityError("资金或委托记录校验失败，请从备份核对") from exc
             return dict(evidence, ok=True, revision=rev, bars=b, checksum=prev)
 
     def note(self,kind,body,run=None):

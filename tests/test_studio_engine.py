@@ -10,6 +10,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"bridge"))
 
 from app.studio.engine import Portfolio, day
 from app.studio.execution import proof, reserved, totals
+from app.studio.ledger import reconcile, IntegrityError
 from app.studio.market import HOUR, SYMBOLS, Bar, aggregate, align, validate, DataError
 from app.studio.research import simulate, evaluation
 from app.studio.strategies import checked
@@ -131,6 +132,29 @@ class BrokerTests(unittest.TestCase):
         self.assertLessEqual(ex[BTC],eq*.05)
         self.assertLess(cash,10000)
         proof(e.state)
+
+    def test_exchange_lot_min_and_max(self):
+        e=self.port
+        e.rules={BTC:dict(price=2,size=4,min=1,minQty=.1,maxQty=.5)}
+        e.submit("trend",BTC,"buy",5,100,"小额")
+        self.assertFalse(e.state["pending"])
+        e.submit("trend",BTC,"buy",500,100,"超限")
+        self.assertEqual(e.state["pending"][0]["qty"],.5)
+        self.assertLess(reserved(e.state,"trend"),51)
+        e.match(self.p,{BTC:10})
+        self.assertEqual(e.events[-1]["kind"],"reject")
+        reconcile(e.state,e.events)
+
+    def test_cash_units_and_trade_basis_all_reconciled(self):
+        e=self.port
+        e.submit("trend",BTC,"buy",200,100,"买入")
+        e.match(self.p,self.v)
+        e.submit("trend",BTC,"sell",100,100,"卖出")
+        e.match(self.p,self.v)
+        self.assertEqual(reconcile(e.state,e.events)["fills"],2)
+        e.events[-1]["pnl"]+=.10
+        with self.assertRaises(IntegrityError):
+            reconcile(e.state,e.events)
 
     def test_halt_dust_is_not_flat_and_retry(self):
         e=self.port

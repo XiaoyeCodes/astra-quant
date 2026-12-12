@@ -118,6 +118,36 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(self.s.verify(self.key)["bars"],0)
         self.assertEqual(self.s.db.read(self.key)["revision"],1)
 
+    def test_corrupt_snapshot_does_not_take_down_other_books(self):
+        other=self.s.create("replay",single())
+        with self.s.db.transaction(True) as db:
+            db.execute("UPDATE runs SET document='not-json' WHERE id=?",(self.key,))
+        service=Service(self.root)
+        self.assertEqual(service.db.scan()[1],[self.key])
+        self.assertEqual([x["id"] for x in service.listing()],[other])
+        self.assertEqual(service.advance(other,5),5)
+        with self.assertRaises(IntegrityError):
+            service.advance(self.key,5)
+
+    def test_in_process_corruption_prevents_writes(self):
+        self.s.advance(self.key,10)
+        self.s.verify(self.key)
+        with self.s.db.transaction(True) as db:
+            db.execute("UPDATE events SET body='{}' WHERE seq=1")
+        with self.assertRaises(IntegrityError):
+            self.s.advance(self.key,10)
+        self.assertEqual(self.s.db.read(self.key)["state"]["bars"],10)
+        self.assertIn(self.key,self.s.problems)
+
+    def test_paper_expired_rule_is_frozen(self):
+        paper=self.s.create("paper",single())
+        atomic(self.market.folder/"instruments.json",dict(rules=DEFAULT_RULES,ts=now_ms()-25*HOUR))
+        with self.assertRaisesRegex(ValueError,"过期"):
+            self.s.advance(paper)
+        self.s.tick()
+        self.s.verify(paper)
+        self.assertIn("过期",self.s.problems[paper])
+
     def test_freeze_changes_and_recovery(self):
         self.s.advance(self.key,4)
         changed=list(self.bars[BTC])

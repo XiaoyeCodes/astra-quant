@@ -51,12 +51,11 @@ class Service:
         self.market=market or Market(root)
         self.db=Ledger(self.root / "studio" / "astra.sqlite3")
         self.lock=threading.RLock()
-        self._verified={}
         self.problems={}
         self._recover()
 
     def _recover(self):
-        for d in self.db.runs():
+        for d in self.db.scan()[0]:
             if not active(d):
                 continue
             try:
@@ -66,22 +65,23 @@ class Service:
 
     def verify(self,key):
         with self.lock:
-            evidence=self.db.verify(key)
-            self._verified[key]=evidence["revision"]
-            self.problems.pop(key,None)
-            return evidence
+            try:
+                return self.db.verify(key)
+            except IntegrityError as exc:
+                self.problems[key]=str(exc)
+                raise
 
     def _ready(self,key,revision=None):
         d=self.db.read(key)
         if revision is not None and (type(revision) is not int or d["revision"]!=revision):
             raise Conflict("账户已更新，请刷新再操作")
-        if key in self.problems or self._verified.get(key)!=d["revision"]:
-            self.verify(key)
+        # Verify before each write, including tampering since the last in-process check.
+        if self.verify(key)["revision"]!=d["revision"]:
+            raise Conflict("对账过程中账户已变化，请刷新")
         return d
 
     def _commit(self,d,rows,events,action):
         self.db.commit(d,rows,events,action)
-        self._verified[d["id"]]=d["revision"]
 
     def _dataset(self,c):
         return self.market.data(c["symbols"],c["hours"])
@@ -113,7 +113,9 @@ class Service:
         c=checked(raw)
         title_=title(name,"历史回放" if mode=="replay" else "前向模拟")
         with self.lock:
-            existing=self.db.runs()
+            existing,quarantine=self.db.scan()
+            if key in quarantine:
+                raise Conflict("该账户快照已隔离，不能重复使用原编号")
             if any(d["id"]==key for d in existing):
                 raise Conflict("重复的启动请求，请检查账户列表")
             if sum(active(d) for d in existing)>=12:
@@ -175,7 +177,10 @@ class Service:
                     raise DataError("存在断线缺口，需人工确认历史补算")
                 if len(sample)-index>720:
                     raise DataError("缺失超过 720 个周期，请归档后新建模拟账户")
-                if self.market.instruments()["rules"]!=d["rules"]:
+                info=self.market.instruments()
+                if not info["ts"] or not 0<=now_ms()-info["ts"]<=24*HOUR:
+                    raise DataError("交易规则已过期，请同步后重试")
+                if any(info["rules"][s]!=d["rules"][s] for s in c["symbols"]):
                     raise DataError("交易规则已经变化，需核实后重新建立模拟账户")
                 stop=len(sample)
             else:
@@ -229,7 +234,7 @@ class Service:
 
     def listing(self):
         result=[]
-        for d in self.db.runs():
+        for d in self.db.scan()[0]:
             key=d["id"]
             st=d["state"]
             step=d["config"]["hours"]*HOUR
@@ -249,7 +254,7 @@ class Service:
 
     def tick(self):
         """Do not replay a gap silently. The UI can explicitly authorise historical catch-up."""
-        for d in self.db.runs():
+        for d in self.db.scan()[0]:
             if d["mode"]!="paper" or not active(d):
                 continue
             key=d["id"]

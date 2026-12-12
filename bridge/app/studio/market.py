@@ -29,6 +29,24 @@ class DataError(ValueError):
     pass
 
 
+def validate_rule(rule):
+    """Verify a cached snapshot too. Never silently fall back after corrupt input."""
+    if (not isinstance(rule,dict) or not {"price","size","min"} <= rule.keys()
+            or set(rule)-{"price","size","min","minQty","maxQty"}):
+        raise DataError("交易规则字段不完整")
+    for key in ("price","size"):
+        if type(rule[key]) is not int or not 0 <= rule[key] <= 10:
+            raise DataError("价格或数量精度异常")
+    for key in ("min","minQty","maxQty"):
+        n=rule.get(key,0)
+        if type(n) not in (int,float) or not 0 <= n < 1e15:
+            raise DataError("交易金额或数量限制异常")
+    if (not 0 < rule["min"] < 1e6 or
+            rule.get("maxQty") and rule["maxQty"] < rule.get("minQty",0)):
+        raise DataError("最小金额或数量范围无效")
+    return rule
+
+
 class Bar(NamedTuple):
     t: int
     o: float
@@ -71,6 +89,8 @@ def atomic(path: Path, value):
 
 
 def validate(rows, end):
+    if not isinstance(rows,(list,tuple)):
+        raise DataError("K 线应为数组")
     bars = []
     for row in rows:
         try:
@@ -81,8 +101,8 @@ def validate(rows, end):
                 raise DataError("时标无效")
         except (TypeError, OverflowError, ValueError) as exc:
             raise DataError("K 线格式无效") from exc
-        if not (all(math.isfinite(x) for x in b[1:]) and 0 < b.l <= min(b.o, b.c)
-                and max(b.o, b.c) <= b.h and b.v >= 0):
+        if not (all(math.isfinite(x) for x in b[1:]) and 1e-10 <= b.l <= min(b.o, b.c)
+                and max(b.o, b.c) <= b.h < 1e15 and 0 <= b.v < 1e18):
             raise DataError(f"{b.t} 行情数值无效")
         if b.t + HOUR <= end:
             bars.append(b)
@@ -161,14 +181,18 @@ class PublicFeed:
         raise DataError("公开行情暂不可用，检查代理和网络后重试")
 
     def rules(self, symbol):
-        info = next((x for x in self.get("instruments", symbol=symbol) if x["symbol"] == symbol), {})
-        if info.get("status") != "online":
+        info = next((x for x in self.get("instruments",symbol=symbol)
+                     if isinstance(x,dict) and x.get("symbol")==symbol),{})
+        if (info.get("status")!="online" or info.get("category")!="SPOT"
+                or info.get("quoteCoin")!="USDT" or info.get("baseCoin")!=symbol[:-4]):
             raise DataError(f"{symbol} 未开放交易")
-        rule = {"price": int(info["pricePrecision"]), "size": int(info["quantityPrecision"]),
-                "min": float(info["minOrderAmount"])}
-        if not (0 <= rule["price"] <= 10 and 0 <= rule["size"] <= 10 and 0 < rule["min"] < 1e6):
-            raise DataError("交易精度或最小金额异常")
-        return rule
+        try:
+            rule = {"price":int(info["pricePrecision"]), "size":int(info["quantityPrecision"]),
+                    "min":float(info["minOrderAmount"]), "minQty":float(info["minOrderQty"]),
+                    "maxQty":float(info.get("maxOrderQty") or 0)}
+        except (TypeError,ValueError,KeyError,OverflowError):
+            raise DataError("交易精度或最小金额异常") from None
+        return validate_rule(rule)
 
     def segment(self, symbol, start, end):
         """Fetch backwards by timestamp. A page may contain the boundary candle."""
@@ -225,7 +249,14 @@ class Market:
         path = self.folder / "instruments.json"
         if not path.exists():
             return {"ts": None, "rules": DEFAULT_RULES}
-        return json.loads(path.read_text(encoding="utf-8"))
+        try:
+            payload=json.loads(path.read_text(encoding="utf-8"))
+            if (set(payload["rules"]) != set(SYMBOLS) or type(payload["ts"]) is not int
+                    or not 0 < payload["ts"] <= now_ms()+30000):
+                raise DataError("交易规则时间戳或币种异常")
+            return {"ts":payload["ts"],"rules":{s:validate_rule(payload["rules"][s]) for s in SYMBOLS}}
+        except (TypeError,KeyError,ValueError,OverflowError,RecursionError) as exc:
+            raise DataError("本地交易精度校验失败，请重新同步") from exc
 
     def summary(self):
         result = {}
@@ -237,7 +268,7 @@ class Market:
                                    current=bool(rows and rows[-1].t+HOUR == boundary()),
                                    close=rows[-1].c if rows else None,
                                    change=rows[-1].c / rows[-25].c - 1 if len(rows) > 24 else None,
-                                   source="Bitget V3 / 本地缓存" if self.path(sym).exists() else "原始缓存")
+                                   source="本地历史 + Bitget V3" if self.path(sym).exists() else ("原始缓存" if rows else "无数据"))
             except (OSError, ValueError):
                 result[sym] = dict(count=0, current=False, error="行情校验失败")
         return result
@@ -247,7 +278,7 @@ class Market:
         return align({s:self.read(s, bound) for s in symbols}, hours, start, end)
 
     def sync(self, days=90):
-        if not isinstance(days, int) or not 1 <= days <= 2000:
+        if type(days) is not int or not 1 <= days <= 2000:
             raise DataError("同步区间必须在 1 到 2000 天之间")
         if not self.lock.acquire(blocking=False):
             raise DataError("已有同步任务")

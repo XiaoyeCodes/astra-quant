@@ -38,13 +38,19 @@ def reserved(state, book_id):
 
 def proof(state):
     """Hard accounting invariants. Never continue after a broken reservation or short position."""
-    ids, pending_sells = set(), {}
+    ids, pending_sells, order_ids = set(), {}, set()
+    if not math.isfinite(state["reserve"]) or state["reserve"] < -EPS:
+        raise ValueError("保留现金异常")
     for order in state["pending"]:
         key = order["book"], order["symbol"]
         if (key in ids or order["book"] not in state["books"] or order["qty"] <= 0
-                or order["side"] not in ("buy", "sell") or order["reserve"] < 0):
+                or order["oid"] in order_ids or order["due"] < order["placed"] or order["reference"] <= 0
+                or not all(math.isfinite(order[n]) for n in ("qty","reference","reserve"))
+                or order["side"] not in ("buy","sell") or order["reserve"] < 0
+                or (order["side"]=="buy") != (order["reserve"]>0)):
             raise ValueError("在途订单冲突")
         ids.add(key)
+        order_ids.add(order["oid"])
         if order["side"] == "sell":
             pending_sells[key] = order["qty"]
     for k,b in state["books"].items():
@@ -106,7 +112,11 @@ class SpotBroker:
         else:
             held = book["positions"].get(s, {}).get("qty", 0)
             qty = quantize(min(held, amount/price+1e-12), rule["size"])
-        if qty <= 0 or qty*price < rule["min"]:
+        if rule.get("maxQty"):
+            qty = quantize(min(qty,rule["maxQty"]),rule["size"])
+            if buying:
+                reserve = min(reserve,money(qty*estimated_px*(1+self.fee)+1e-8))
+        if qty <= 0 or qty < rule.get("minQty",0) or qty*price < rule["min"]:
             if not buying and held and emergency and not book.get("dust",{}).get(s):
                 book.setdefault("dust", {})[s] = held
                 self.emit("blocked", "余额低于最小下单额，保留残仓记录", book=key, symbol=s, qty=held)
@@ -162,7 +172,7 @@ class SpotBroker:
             else:
                 qty = min(qty, b["positions"].get(s, {}).get("qty",0))
             qty = quantize(max(qty,0), rule["size"])
-            if qty <= 0 or qty*px < rule["min"]:
+            if qty <= 0 or qty < rule.get("minQty",0) or qty*px < rule["min"]:
                 self.emit("reject", "流动性、现金、风险额度或交易精度不足", **order)
                 continue
             cost, fee = money(qty*px), money(qty*px*self.fee)

@@ -22,10 +22,11 @@ from starlette.staticfiles import StaticFiles
 from .. import llm
 from ..config import settings
 from ..security import LocalOnlyGuard
-from . import advisory, backup
+from . import advisory, backup, demo
 from .engine import ENGINE
+from .instance import Lease, InUse
 from .ledger import Conflict, IntegrityError
-from .market import DataError, HOUR, Market, PublicFeed, SYMBOLS, boundary, encode, now_ms
+from .market import DataError, HOUR, Market, PublicFeed, SYMBOLS, DEFAULT_RULES, encode, now_ms
 from .service import Service, active
 from .strategies import CATALOG, default_config
 
@@ -60,9 +61,12 @@ class Runtime:
         self.root=Path(root or data_root())
         self.legacy=legacy
         self.service=None
+        self.lease=Lease(self.root)
+        self.instance=secrets.token_hex(16)
         self.jobs={}
         self.tasks=set()
         self.monitor=None
+        self.stopping=asyncio.Event()
         self.error=None
         self.last_sync=None
         self.last_poll=None
@@ -71,19 +75,33 @@ class Runtime:
         self.started=now_ms()
 
     async def start(self):
-        if self.service is None:
+        if self.lease.file:
+            return
+        try:
+            self.lease.acquire()
             self.service=await asyncio.to_thread(Service,self.root,Market(self.root,PublicFeed(settings.bitget_proxy)))
+        except (InUse,OSError,sqlite3.Error,ValueError) as exc:
+            self.lease.close()
+            if not self.legacy:
+                raise
+            self.service=None
+            self.error="工作台目录已被占用或账本无法启动。请检查独立工作台和备份。"
+            LOG.warning("Studio disabled in legacy service (%s)",type(exc).__name__)
+            return
         if self.auto and self.monitor is None:
+            self.stopping=asyncio.Event()
             self.monitor=asyncio.create_task(self._monitor())
 
     async def stop(self):
         if self.monitor:
-            self.monitor.cancel()
+            # Do not release the lease while a worker thread may be committing a bar.
+            self.stopping.set()
             with contextlib.suppress(asyncio.CancelledError):
                 await self.monitor
             self.monitor=None
         if self.tasks:
             await asyncio.gather(*list(self.tasks),return_exceptions=True)
+        self.lease.close()
 
     def _sync(self,days):
         svc=self.service
@@ -101,13 +119,18 @@ class Runtime:
             raise
 
     async def _monitor(self):
-        while True:
+        while not self.stopping.is_set():
             try:
                 self.last_poll=now_ms()
-                runs=await asyncio.to_thread(self.service.db.runs)
+                runs,_=await asyncio.to_thread(self.service.db.scan)
                 if any(d["mode"]=="paper" and active(d) for d in runs):
                     m=await asyncio.to_thread(self.service.market.summary)
-                    if not all(row["current"] for row in m.values()):
+                    try:
+                        stamp=self.service.market.instruments()["ts"]
+                    except (ValueError,OSError):
+                        stamp=None
+                    if (not all(row["current"] for row in m.values()) or not stamp
+                            or not 0 <= now_ms()-stamp < 23*HOUR):
                         if not self.service.market.lock.locked():
                             await asyncio.to_thread(self._sync,30)
                     else:
@@ -116,14 +139,30 @@ class Runtime:
                 raise
             except Exception as exc:
                 self.error=f"自动更新失败（{type(exc).__name__}），保留原进度"
-            await asyncio.sleep(45)
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self.stopping.wait(),timeout=45)
 
     def status(self):
         svc=self.service
+        err=self.error
+        try:
+            info=svc.market.instruments()
+        except (ValueError,OSError):
+            info={"ts":None,"rules":DEFAULT_RULES}
+            err="交易精度文件校验失败，请重新同步。表格暂显示静态参考值。"
+        quarantine=svc.db.scan()[1]
+        try:
+            rehearsals=demo.overview(svc.db)
+        except IntegrityError:
+            rehearsals=[]
+            err="模拟交易所日志校验失败，请核对备份"
+        if quarantine:
+            err=f"{len(quarantine)} 个账户快照损坏，已隔离。请核对备份。"
         return dict(version=ENGINE,live=False,legacy=self.legacy,auto=self.auto,now=now_ms(),
-                    started=self.started,lastSync=self.last_sync,lastPoll=self.last_poll,error=self.error,
+                    quarantine=quarantine,demo=rehearsals,
+                    started=self.started,lastSync=self.last_sync,lastPoll=self.last_poll,error=err,
                     aiEnabled=self.ai,model=settings.llm_model if self.ai else None,
-                    market=svc.market.summary(),instruments=svc.market.instruments(),
+                    market=svc.market.summary(),instruments=info,
                     runs=svc.listing(),reports=svc.db.reports(),catalog=CATALOG,defaults=default_config(),
                     notes=svc.db.notes(),radar=advisory.radar(svc.market),advice=advisory.summary(svc.db))
 
@@ -173,7 +212,7 @@ class Runtime:
         if request.method=="GET":
             key=args.get("id")
             if p=="health":
-                return {"ok":True,"engine":ENGINE,"mode":"simulation","live":False}
+                return {"ok":True,"engine":ENGINE,"mode":"simulation","live":False,"instance":self.instance}
             if p=="status":
                 result=await thread(self.status)
                 result["jobs"]=list(self.jobs.values())[-10:]
@@ -251,6 +290,8 @@ class Runtime:
         return response({"error":"没有此操作或该功能未启用"},404)
 
     async def handle(self,request):
+        if not self.service:
+            return response({"error":self.error or "服务尚未就绪"},503)
         try:
             result=await self.dispatch(request)
             return result if isinstance(result,Response) else response(result)

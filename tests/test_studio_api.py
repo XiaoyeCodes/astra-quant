@@ -80,6 +80,17 @@ class StudioHTTP(unittest.TestCase):
         self.assertTrue(self.c.get(u+"export?id=demo&format=csv").text.lstrip("\ufeff").startswith("seq,ts"))
         self.assertEqual(self.c.get(u+"account?id=demo").json()["state"]["bars"],200)
 
+    def test_invalid_local_data_preserves_status_and_logs(self):
+        market=self.rt.service.market
+        market.path(BTC).write_text("null",encoding="utf-8")
+        atomic(market.folder/"instruments.json",dict(rules={},ts=now_ms()))
+        x=self.c.get(self.url+"status").json()
+        self.assertFalse(x["market"][BTC]["current"])
+        self.assertIsNone(x["radar"])
+        self.assertIsNone(x["instruments"]["ts"])
+        self.assertIn("校验失败",x["error"])
+        self.submit("create",dict(mode="paper",id="p",config={},confirm="模拟"),400)
+
     def test_job_and_backup_restore(self):
         (self.root/".env").write_text("FAKE=not-exported",encoding="utf-8")
         k=self.wait(self.submit("study",dict(name="验算",config=single()))["job"])

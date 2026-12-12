@@ -88,7 +88,10 @@ def checks(c) -> list[dict]:
     lines = desk.risk_lines()
     stopped = desk.cfg.get("stopped")
     on_idle = c.profile.get("id") == "astra_idle"
-    if stopped and not stopped.get("verified"):
+    if desk.cfg.get("reconcile"):
+        out.append(_check("risk", "账户核对", BAD, desk.cfg["reconcile"],
+                          "核实 OctoBot 挂单与持仓，确认停止前不要新增风险"))
+    elif stopped and not stopped.get("verified"):
         out.append(_check("risk", "止损", BAD, "停止后尚未核实余额和挂单",
                           "请在 OctoBot 检查并重试停止，勿启动新策略"))
     elif stopped and on_idle:

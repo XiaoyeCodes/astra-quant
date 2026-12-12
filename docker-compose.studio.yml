@@ -1,0 +1,23 @@
+name: astra-studio
+services:
+  studio:
+    build:
+      context: .
+      dockerfile: bridge/Dockerfile.studio
+    ports:
+      - "127.0.0.1:8090:8090"
+    volumes:
+      - ./data/studio:/srv/astra/data/studio
+      - ./data/candles:/srv/astra/data/candles:ro
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      ASTRA_ENABLE_AI: "0"
+    init: true
+    restart: "no"
+    stop_grace_period: 2m

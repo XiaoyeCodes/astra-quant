@@ -186,6 +186,7 @@ class BridgeRecordTests(unittest.IsolatedAsyncioTestCase):
                 self.desk._stop_task = None
 
     async def test_marker_is_recorded_and_verified_not_mistaken_for_a_reset(self):
+        self.c.oct_equity_live = 879.5
         await self._reconnect({"ts": time.time() - 60, "profile": "astra_idle"},
                               {"known": True, "orders": 0, "leftovers": {}, "equity": 879.5})
         st = self.desk.cfg["stopped"]
@@ -196,6 +197,13 @@ class BridgeRecordTests(unittest.IsolatedAsyncioTestCase):
         story = summary.story(self.c)
         self.assertEqual(story["title"], "OctoBot 的备用止损停止了交易")
         self.assertIn("只剩 USDT（879.50）", " ".join(story["lines"]))
+
+    async def test_marker_with_inconsistent_reported_equity_is_unverified(self):
+        await self._reconnect({"ts": time.time() - 60, "profile": "astra_idle"},
+                              {"known": True, "orders": 0, "leftovers": {}, "equity": 879.5})
+        self.assertFalse(self.desk.cfg["stopped"]["verified"])
+        self.assertIn("核实",self.desk.cfg["stopped"]["problem"])
+        self.assertIn("核实",self.desk.block_reason())
 
     async def test_leftovers_are_reported(self):
         await self._reconnect({"ts": time.time() - 60}, {"known": True, "orders": 0,

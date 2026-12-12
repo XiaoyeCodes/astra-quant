@@ -3,6 +3,7 @@
 .env.*
 data/
 .venv/
+.venv-studio/
 artifacts/
 *.sqlite3*
 octobot/

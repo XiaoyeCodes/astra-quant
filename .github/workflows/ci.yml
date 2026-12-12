@@ -36,3 +36,29 @@ jobs:
 
       - name: Build bridge image
         run: docker build -f bridge/Dockerfile -t astra-bridge:ci .
+
+  studio:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: bridge/requirements-studio.txt
+      - name: Install standalone server and isolated test tools
+        run: python -m pip install -r bridge/requirements-studio.txt httpx playwright
+      - name: Run isolated engine and API tests
+        run: python -B -m unittest discover -s tests -p "test_studio*.py" -v
+      - name: Browser acceptance
+        run: |
+          python -m playwright install --with-deps chromium
+          python -B tools/studio_browser.py --channel chromium
+      - name: Isolated compose smoke test
+        run: |
+          docker compose -f docker-compose.studio.yml config --quiet
+          docker compose -f docker-compose.studio.yml up --build --wait --wait-timeout 90
+          curl -fsS http://127.0.0.1:8090/api/v2/health | python -c "import json,sys; d=json.load(sys.stdin); assert d['ok'] and d['live'] is False"
+          curl -fsS http://127.0.0.1:8090/studio | grep -q studio.js
+          docker compose -f docker-compose.studio.yml down

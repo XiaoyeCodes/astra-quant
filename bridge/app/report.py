@@ -55,7 +55,13 @@ def build(c, checks: list[dict] | None = None, now: float | None = None) -> str:
         fees = sum(t.get("fee") or 0 for t in trades if (t.get("feeCurrency") or ccy) == ccy)
         lines.append(f"🔁 今天成交 {len(trades)} 笔（买 {buys} / 卖 {len(trades) - buys}），手续费约 {fees:.2f} {ccy}")
     else:
-        lines.append("🔁 今天没有成交")
+        lines.append("🔁 当前缓存未见今日成交")
+    if len(c.oct_trades) >= 400:
+        lines.append("⚠️ 成交缓存最多保留最近 400 笔，今日统计可能不完整")
+    if any(t.get("fee") and (t.get("feeCurrency") or ccy) != ccy for t in trades):
+        lines.append(f"⚠️ 手续费仅汇总 {ccy}，未折算其他币种")
+    if not c.oct_equity_live:
+        lines.append("⚠️ 尚未获得有效实时估值，不可据此确认持仓或止损结果")
 
     lines.append(f"📌 {st['title']}（方案：{SCHEMES.get(cfg['scheme'], cfg['scheme'])}）")
     rule, line = c.desk.binding_rule()
