@@ -14,6 +14,7 @@ import time
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"bridge"))
 from app.studio.api import Runtime
+from app.studio import depth
 from app.studio.market import Market, SYMBOLS, HOUR, atomic, digest, now_ms
 from app.studio.research import simulate
 from app.studio.strategies import checked
@@ -68,6 +69,10 @@ async def monitor(root,periods,target):
                 if rt.service.verify(key)!=check:
                     raise RuntimeError("重启校验失败")
                 evidence["restarted"]=True
+        # A bar becomes durable before optional public book measurement. Finish that work first.
+        await rt.stop()
+        quotes=depth.summary(rt.service.db,key,events,d["revision"],True)
+        evidence["depth"]=quotes
         x=rt.service.market.data(c["symbols"],1)
         a=(start-x[SYMBOLS[0]][0].t)//HOUR
         expected=simulate(c,x,d["rules"],a,a+periods,name=key)
@@ -82,7 +87,7 @@ async def monitor(root,periods,target):
         if not all(parity.values()) or check["timing"]["timely"]!=periods:
             raise RuntimeError("前向模拟和回测存在差异 "+str(parity))
         evidence["passed"]=True
-        print("verified",parity,flush=True)
+        print("verified",parity,"book samples",quotes["valid"],"price comparisons",quotes["comparable"],flush=True)
     except BaseException as exc:
         evidence["error"]=type(exc).__name__+" "+str(exc)[:180]
         raise

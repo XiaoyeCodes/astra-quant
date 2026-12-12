@@ -39,7 +39,7 @@ SOURCE=[
     "web/fonts/JetBrainsMono-wght.ttf","web/fonts/OFL-InstrumentSerif.txt","web/fonts/OFL-JetBrainsMono.txt",
     *("bridge/app/"+s+".py" for s in ("__init__","config","llm","regime","security")),
     *("bridge/app/studio/"+s+".py" for s in ("__init__","advisory","api","backup","demo","engine",
-                                             "execution","instance","ledger","market","metrics",
+                                             "depth","execution","instance","ledger","market","metrics",
                                              "replay","research","service","strategies")),
 ]
 DOCS=["docs/ARCHITECTURE_V2.md","docs/STUDIO.md","docs/VALIDATION_V2.md","docs/STUDIO_PROMPT.md",
@@ -104,7 +104,7 @@ def seed(source,root,days,full):
         raise RuntimeError("交付数据含有非公开账户或日志")
     check_database(service.db.path)
     with service.db.transaction() as conn:
-        for table in ("runs","events","samples","forecasts","demo_log","notes","journal"):
+        for table in ("runs","events","samples","forecasts","demo_log","notes","journal","depth_samples"):
             if conn.execute("SELECT COUNT(*) FROM "+table).fetchone()[0]:
                 raise RuntimeError("临时发行账本应为空")
     return dict(end=end,count=len(times),hash=digest(series),reports=keys)

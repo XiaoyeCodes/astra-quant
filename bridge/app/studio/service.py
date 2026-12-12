@@ -7,6 +7,7 @@ import secrets
 import threading
 
 from .engine import Portfolio, ENGINE, risk_lines
+from . import depth
 from .execution import reserved
 from .ledger import Ledger, IntegrityError, Conflict, safe_id
 from .market import HOUR, SYMBOLS, Market, DataError, boundary, digest, now_ms
@@ -350,21 +351,31 @@ class Service:
         doc,rows,events,proof=self.audit(key)
         st,c=doc["state"],doc["config"]
         metrics=performance(c,rows,events,rows[-1]["benchmark"]/c["capital"]-1 if rows else None,st["books"])
+        quotes=None
+        if doc["mode"]=="paper":
+            try:
+                quotes=depth.summary(self.db,key,events,doc["revision"])
+            except IntegrityError as exc:
+                quotes={"error":str(exc)}
         return dict(**doc,metrics=metrics,events=events[-200:],curve=sampled(rows),
+                    depth=quotes,
                     verification=proof,forward=self.progress(doc,proof),
                     issue=self.problems.get(key),lines=risk_lines(c,st),
                     frozen={k:reserved(st,k) for k in st["books"]})
 
     def tick(self):
         """Do not replay a gap silently. The UI can explicitly authorise historical catch-up."""
+        changed=[]
         for d in self.db.scan()[0]:
             if d["mode"]!="paper" or not active(d):
                 continue
             key=d["id"]
             try:
-                self.advance(key)
+                if self.advance(key):
+                    changed.append(key)
                 self.problems.pop(key,None)
             except (ValueError,OSError) as exc:
                 if self.problems.get(key)!=str(exc):
                     self.db.note("freeze",str(exc),key)
                 self.problems[key]=str(exc)
+        return changed

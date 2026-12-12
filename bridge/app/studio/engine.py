@@ -52,10 +52,19 @@ class Portfolio(SpotBroker):
         self.clock = self.state["last"] or 0
         proof(self.state)
 
-    def _stop(self, reason, key=None):
+    def _stop(self, reason, key=None, temporary=False):
         obj = self.state if key is None else self.state["books"][key]
+        if obj["status"]=="exiting" and not temporary and obj.pop("coolAfterExit",False):
+            # A subsequent manual stop, loss streak or book drawdown overrides a pending wait.
+            obj["reason"]=reason
+            self.emit("risk",reason,book=key)
+            return
         if obj["status"] in ("exiting", "stopped"):
             return
+        if (key is not None and temporary and self.c.get("cooldown")
+                and obj["status"]=="running" and self.state["status"]=="running"):
+            obj["coolAfterExit"]=True
+        obj.pop("eligible",None)
         self.cancel(reason, key)
         obj.update(status="exiting", reason=reason)
         self.emit("risk", reason, book=key)
@@ -68,7 +77,7 @@ class Portfolio(SpotBroker):
         if eq <= line:
             self._stop(f"{name}，权益 {eq:.2f} ≤ {line:.2f}")
         for key,b in st["books"].items():
-            if b["status"] in ("exiting","stopped"):
+            if b["status"] in ("exiting","stopped") and not b.get("coolAfterExit"):
                 continue
             nav = value(b, prices)
             b["peak"] = max(b["peak"], nav)
@@ -78,7 +87,7 @@ class Portfolio(SpotBroker):
                 self._stop("连续亏损卖出次数达限", key)
             elif any(prices[s] * p["qty"] <= p["basis"]*(1-c["stop"]/100)
                      for s,p in b["positions"].items()):
-                self._stop("持仓相对含费成本跌幅达限",key)
+                self._stop("持仓相对含费成本跌幅达限",key,temporary=True)
         return eq
 
     def after_fill(self, prices):
@@ -90,6 +99,15 @@ class Portfolio(SpotBroker):
             return
         all_out = st["status"] == "exiting"
         for k,b in st["books"].items():
+            if all_out:
+                b.pop("eligible",None)
+                b.pop("coolAfterExit",None)
+            elif b["status"]=="cooldown":
+                if st["status"]=="running" and self.clock==st["last"] and self.clock>=b["eligible"]:
+                    b.pop("eligible")
+                    b.update(status="running",target=None,reason="冷却期结束，重新计算目标")
+                    self.emit("eligible",b["reason"],book=k)
+                continue
             if not all_out and b["status"] != "exiting":
                 continue
             if all_out and b["status"] not in ("exiting","stopped"):
@@ -97,9 +115,18 @@ class Portfolio(SpotBroker):
             for s,p in sorted(b["positions"].items()):
                 self.submit(k,s,"sell",p["qty"]*prices[s],prices[s],"风险退出",True)
             if not b["positions"] and b["status"] != "stopped":
+                if b.get("coolAfterExit"):
+                    if any(o["book"]==k for o in st["pending"]):
+                        continue
+                    b.pop("coolAfterExit")
+                    eligible=self.clock+self.c["cooldown"]*self.step_ms
+                    b.update(status="cooldown",eligible=eligible,target=None,reason="已卖清，等待止损冷却期")
+                    self.emit("cooldown",b["reason"],book=k,eligible=eligible)
+                    continue
                 b["status"] = "stopped"
                 self.emit("flat","该策略零持仓",book=k)
-        if not all_out and all(b["status"] in ("exiting", "stopped") for b in st["books"].values()):
+        if not all_out and all(b["status"] in ("exiting", "stopped") and not b.get("coolAfterExit")
+                               for b in st["books"].values()):
             st.update(status="exiting", reason="所有策略均已停止或正在退出")
             all_out = True
         if all_out and not st["pending"] and all(not b["positions"] for b in st["books"].values()):

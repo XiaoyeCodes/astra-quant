@@ -86,7 +86,7 @@ def contrast(ledger,left,right):
     def ret(r):
         return returns([a["config"]["capital"]]+[u["equity"] for u in r])
     ma,mb=a["metrics"],b["metrics"]
-    diff=[k for k in a["config"] if a["config"][k]!=b["config"].get(k)]
+    diff=sorted(k for k in set(a["config"])|set(b["config"]) if a["config"].get(k)!=b["config"].get(k))
     return dict(left=left,right=right,bars=len(x),changed=diff,correlation=corr(ret(x),ret(y)),
                 bothActive=sum(u["gross"]>.01 and v["gross"]>.01 for u,v in zip(x,y)),
                 delta={k:ma[k]-mb[k] for k in ("total","maxDD","fees","slippage","avgExposure","sells","activeBars")},

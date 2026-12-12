@@ -157,26 +157,32 @@ class PublicFeed:
         self.proxy = proxy
 
     def get(self, endpoint, **params):
-        if endpoint not in ("instruments", "candles", "history-candles", "tickers"):
+        if endpoint not in ("instruments", "candles", "history-candles", "tickers","orderbook"):
             raise DataError("仅允许公开行情")
+        depth=endpoint=="orderbook"
+        if depth and (set(params)!={"symbol","limit"} or params["symbol"] not in SYMBOLS or params["limit"]!=20):
+            raise DataError("盘口只允许公开标的和 20 档")
         url = self.base + endpoint + "?" + urllib.parse.urlencode(dict(category="SPOT", **params))
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({"https": self.proxy}) if self.proxy
                                              else urllib.request.ProxyHandler())
-        for n in range(4):
+        attempts=1 if depth else 4
+        for n in range(attempts):
             with self._rate:
                 time.sleep(max(0, self._last_call + 0.12 - time.monotonic()))
                 PublicFeed._last_call = time.monotonic()
             try:
                 req = urllib.request.Request(url, headers={"User-Agent": "ASTRA/2.0"})
-                with opener.open(req, timeout=9) as response:
-                    payload = json.load(response)
-                if payload.get("code") == "00000" and isinstance(payload.get("data"), list):
+                with opener.open(req, timeout=4 if depth else 9) as response:
+                    payload = json.loads(response.read(2_000_000))
+                if not isinstance(payload,dict):
+                    raise DataError("交易所返回格式不正确")
+                if payload.get("code") == "00000" and isinstance(payload.get("data"), dict if depth else list):
                     return payload["data"]
                 if payload.get("code") not in ("429", "40010", "40725"):
                     raise DataError("公开行情请求被交易所拒绝")
-            except (OSError, json.JSONDecodeError, urllib.error.URLError):
+            except (OSError, json.JSONDecodeError, urllib.error.URLError,UnicodeError,RecursionError):
                 pass
-            if n < 3:
+            if n+1 < attempts:
                 time.sleep(2 ** n)
         raise DataError("公开行情暂不可用，检查代理和网络后重试")
 

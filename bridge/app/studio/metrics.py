@@ -120,8 +120,10 @@ def performance(c, rows, events, benchmark, books):
         partial=sum(bool(t["partial"]) for t in trades),
         correlations=correlations, smallSample=len(pnls)<30,
         attribution=attribution(c,rows,books),monthly=monthly(c,rows),
-        riskEvents=[{k:e[k] for k in ("ts","book","kind","reason") if k in e}
-                    for e in events if e["kind"] in ("risk","flat","blocked")][:100],
+        cooldowns=sum(e["kind"]=="cooldown" for e in events),
+        unlocked=sum(e["kind"]=="eligible" for e in events),
+        riskEvents=[{k:e[k] for k in ("ts","book","kind","reason","eligible") if k in e}
+                    for e in events if e["kind"] in ("risk","flat","blocked","cooldown","eligible")][:100],
         firstRisk=next((e for e in events if e["kind"]=="risk"),None))
 
 

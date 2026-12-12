@@ -11,6 +11,7 @@ import zipfile
 from .ledger import IntegrityError, Ledger
 from .demo import validate_journal
 from .advisory import verify as verify_advice
+from .depth import verify as verify_depth
 from .market import SYMBOLS, Market, encode, now_ms
 
 
@@ -32,6 +33,7 @@ def check_database(path):
             db.full_curve(doc)
     validate_journal(db)
     verify_advice(db)
+    verify_depth(db)
 
 
 def backup(service, destination):

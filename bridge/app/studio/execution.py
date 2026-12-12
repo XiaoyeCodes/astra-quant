@@ -54,6 +54,11 @@ def proof(state):
         if order["side"] == "sell":
             pending_sells[key] = order["qty"]
     for k,b in state["books"].items():
+        if b.get("coolAfterExit") and b["status"]!="exiting":
+            raise ValueError("止损退出状态异常")
+        if b["status"]=="cooldown" and (type(b.get("eligible")) is not int or b["positions"]
+                                        or any(o["book"]==k for o in state["pending"])):
+            raise ValueError("冷却期不允许有持仓或委托")
         if not math.isfinite(b["cash"]) or b["cash"] < reserved(state,k)-EPS:
             raise ValueError("现金或冻结金额不符")
         for s,p in b["positions"].items():

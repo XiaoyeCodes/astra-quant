@@ -23,7 +23,7 @@ from starlette.staticfiles import StaticFiles
 from .. import llm
 from ..config import settings
 from ..security import LocalOnlyGuard
-from . import advisory, backup, demo, research
+from . import advisory, backup, demo, research, depth
 from .engine import ENGINE
 from .instance import Lease, InUse
 from .ledger import Conflict, IntegrityError
@@ -86,6 +86,7 @@ class Runtime:
         self.stopping=asyncio.Event()
         self.error=None
         self.last_sync=None
+        self.last_depth=None
         self.last_poll=None
         self.ai=os.getenv("ASTRA_ENABLE_AI")=="1" and llm.available()
         self.auto=os.getenv("ASTRA_AUTO_SYNC","1")=="1"
@@ -120,13 +121,25 @@ class Runtime:
             await asyncio.gather(*list(self.tasks),return_exceptions=True)
         self.lease.close()
 
+    def _tick(self):
+        svc=self.service
+        changed=svc.tick()
+        try:
+            if depth.capture(svc,changed):
+                self.last_depth=now_ms()
+        except Exception as exc:
+            # Order book measurement is independent of the committed simulation.
+            LOG.warning("Public book not recorded (%s)",type(exc).__name__)
+            with contextlib.suppress(OSError,sqlite3.Error):
+                svc.db.note("depth","盘口观察未能保存，模拟账户提交未受影响")
+
     def _sync(self,days):
         svc=self.service
         try:
             svc.market.sync(days)
             self.last_sync=now_ms()
             self.error=None
-            svc.tick()
+            self._tick()
             advisory.score(svc)
             svc.db.note("sync","公开行情已同步")
             return self.last_sync
@@ -151,7 +164,7 @@ class Runtime:
                         if not self.service.market.lock.locked():
                             await asyncio.to_thread(self._sync,30)
                     else:
-                        await asyncio.to_thread(self.service.tick)
+                        await asyncio.to_thread(self._tick)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -177,7 +190,7 @@ class Runtime:
             err=f"{len(quarantine)} 个账户快照损坏，已隔离。请核对备份。"
         return dict(version=ENGINE,live=False,legacy=self.legacy,auto=self.auto,now=now_ms(),
                     quarantine=quarantine,demo=rehearsals,
-                    started=self.started,lastSync=self.last_sync,lastPoll=self.last_poll,error=err,
+                    started=self.started,lastSync=self.last_sync,lastPoll=self.last_poll,lastDepth=self.last_depth,error=err,
                     aiEnabled=self.ai,model=settings.llm_model if self.ai else None,
                     market=svc.market.summary(),instruments=info,
                     runs=svc.listing(),reports=svc.db.reports(),catalog=CATALOG,defaults=default_config(),
@@ -262,6 +275,8 @@ class Runtime:
                     meta,rows,events,evidence=await thread(svc.audit,key)
                     doc={"run":meta,"curve":rows,"events":events,"verification":evidence,
                          "forward":svc.progress(meta,evidence)}
+                    if meta["mode"]=="paper" and fmt=="json":
+                        doc["depth"]=await thread(depth.summary,svc.db,key,events,meta["revision"],True)
                 csv_mode=fmt!="json"
                 if fmt=="equity":
                     data=await thread(csv_curve,doc["curve"],doc.get("config") or doc["run"]["config"])

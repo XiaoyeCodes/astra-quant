@@ -73,9 +73,12 @@ def checked(raw):
     if not isinstance(raw, dict):
         raise ValueError("方案需为对象")
     c = default_config()
-    if set(raw) - set(c):
+    if set(raw) - set(c) - {"cooldown"}:
         raise ValueError("存在未知配置项")
     c.update(deepcopy(raw))
+    wait=_number(c.get("cooldown",0),0,720,"cooldown",True)
+    if not wait:
+        c.pop("cooldown",None)  # Preserve the fingerprint of permanently stopped V2 configurations.
     for name, (lo, hi, *integer) in LIMITS.items():
         _number(c[name], lo, hi, name, bool(integer))
     if type(c["hours"]) is not int or c["hours"] not in (1, 4, 24):

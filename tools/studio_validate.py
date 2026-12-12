@@ -107,6 +107,16 @@ def validate(data,begin=None,end=None,quick=False):
         trial=simulate(c,x,rules,left,left+180*24)
         periods.append(dict(start=sample[left].t,end=sample[left+180*24-1].t+HOUR,**describe(trial)))
     result["blocks"]=periods[::-1]
+    # Exploratory matched comparison documented before running this variant.
+    # Do not choose or optimise the wait duration using these periods.
+    alternative=checked(dict(c,cooldown=24))
+    pairs=[]
+    for base in result["blocks"]:
+        left=(base["start"]-sample[0].t)//HOUR
+        trial=simulate(alternative,x,rules,left,left+180*24)
+        pairs.append(dict(start=base["start"],end=base["end"],**describe(trial)))
+    result["cooldown24"]={"config":alternative,"blocks":pairs,
+                          "all":describe(simulate(alternative,x,rules,warmup(c)-1,n))}
     result["seconds"]=round(perf_counter()-mark,3)
     return result
 
