@@ -4,11 +4,6 @@
   const P = { book: null, chart: null, s: null };
   A.Pulse = P;
 
-  function tickLabel(t,step) {
-    const iso=new Date(t).toISOString();
-    return step===60000?iso.slice(11,16):step>=86400000?iso.slice(5,10):iso.slice(8,13).replace('T','/');
-  }
-
   P.init = function (bookCv, chartCv) {
     P.book = bookCv; P.chart = chartCv;
     const loop = (ts) => { requestAnimationFrame(loop); if (!document.hidden && P.s && (!P.s.studio || A.deckVisible(P.chart,ts,6)) && P.chart.getClientRects().length) draw(); };
@@ -49,7 +44,7 @@
         const y=i*16+22, col=r[4]>=r[1]?C.bull:C.bear;
         ctx.fillStyle=A.alpha(col,.2);ctx.fillRect(0,y,r[5]/max*w,14);
         ctx.fillStyle=col;ctx.textAlign='left';
-        ctx.fillText(tickLabel(r[0]+P.s.step,P.s.step),1,y+11);
+        ctx.fillText(A.deckTime(r[0]+P.s.step,P.s.step),1,y+11);
         ctx.textAlign='right';ctx.fillText(A.fmtCompact(r[5]),w-3,y+11);
       });
       return;
@@ -166,7 +161,7 @@
     for (let i = 0; i <= 4; i++) {
       const t = t0 + ((t1 - t0) * i) / 4;
       ctx.textAlign = i === 0 ? 'left' : i === 4 ? 'right' : 'center';
-      const str = !s.studio ? A.hhmmss(t) : tickLabel(t,s.step);
+      const str = !s.studio ? A.hhmmss(t) : A.deckTime(t,s.step);
       if (w>=310 || i%2===0) ctx.fillText(str, (i / 4) * (w - padR), h - pulseH - 14);
     }
 

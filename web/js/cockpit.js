@@ -27,6 +27,12 @@
     entry.at=t;return true;
   };
   A.deckWheel=e=>!e.ctrlKey&&!e.metaKey&&(root.classList.contains('immersive')||e.currentTarget===document.activeElement);
+  A.deckTime=(t,step)=>{
+    const iso=new Date(t).toISOString();
+    if(step===60000)return iso.slice(11,16);
+    if(step>=24*H)return iso.slice(5,10);
+    return iso.slice(8,10)+'日'+iso.slice(11,13)+'时';
+  };
   // Fit the default camera between the side panels. On mobile the panels sit below it.
   A.deckFov=(rect,style)=>{
     const rail=root.querySelector('.hud-tl');

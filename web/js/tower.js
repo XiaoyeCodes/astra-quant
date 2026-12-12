@@ -332,8 +332,9 @@
       const band = new T.Mesh(new T.PlaneGeometry(W + 1, 1), new T.MeshBasicMaterial({ color: C.ink, transparent: true, opacity: 0.05, blending: T.AdditiveBlending, depthWrite: false, side: T.DoubleSide }));
       band.position.z = BACK + 0.01;
       const dash = line([new T.Vector3(-W / 2 - 0.5, 0, 0.05), new T.Vector3(W / 2 + 0.5, 0, 0.05)], C.ink, 0.7, true);
-      const lab = label(`${isR ? '压力' : '支撑'} ${l.name} ${A.fmtPx(l.price)}${l.touches > 1 ? ' ×' + l.touches : ''}`, A.C.ink, 0.9, { right: true });
-      lab.position.set(-W / 2 - 0.7, 0, 0.05);
+      const detail = `${isR ? '压力' : '支撑'} ${l.name} ${A.fmtPx(l.price)}${l.touches > 1 ? ' ×' + l.touches : ''}`;
+      const lab = label(state.studio ? `${l.name} ${A.fmtPx(l.price)}` : detail, A.C.ink, state.studio ? 1.08 : 0.9, { right: true });
+      lab.position.set(-W / 2 - (state.studio ? 0.12 : 0.7), 0, 0.05);
       group.add(band, dash, lab);
       group.visible = vis.sr;
       root.add(group);
@@ -570,9 +571,8 @@
     if (tk !== timeKey) {
       timeObjs.forEach(dropSprite); timeObjs.length = 0;
       for (let i = 0; i < view.length; i += 16) {
-        const stamp = new Date(view[i][0]).toISOString();
-        const tick = state.studio ? (state.step === 60000 ? stamp.slice(11,16) : state.step >= 86400000 ? stamp.slice(5,10) : stamp.slice(8,13).replace('T','/')) : A.hhmmss(view[i][0]).slice(0, 5);
-        const s = label(tick, A.C.ink3, 0.8);
+        const tick = state.studio ? A.deckTime(view[i][0],state.step) : A.hhmmss(view[i][0]).slice(0, 5);
+        const s = label(tick, state.studio ? A.C.ink2 : A.C.ink3, state.studio ? 1.14 : 0.8);
         s.center.set(0.5, 0.5);
         s.position.set(xOf(i + start), FLOOR + 0.05, 3.2);
         root.add(s); timeObjs.push(s);

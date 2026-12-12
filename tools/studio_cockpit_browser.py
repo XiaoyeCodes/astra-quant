@@ -51,6 +51,7 @@ def check(browser,url,runtime,args,software):
         wait_deck()
         expect(q("#deckSource")).to_have_value("account/forward")
         expect(q("#eqKind")).to_have_text("前向模拟权益")
+        assert page.evaluate("ASTRA.deckTime(Date.UTC(2026,11,9,22),3600000)")=="09日22时"
         assert not any("/pulse?" in path for _,path in requests)
         q('#deckSource').select_option("account/review")
         expect(q("#eqKind")).to_have_text("历史回放权益")
