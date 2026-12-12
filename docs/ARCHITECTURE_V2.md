@@ -62,3 +62,13 @@ AI 观察记录 → 事后检验。无下单权限。
 时序动量和波动调整分别参考 [Moskowitz 等](https://www.sciencedirect.com/science/article/pii/S0304405X11002613)、[Moreira 和 Muir](https://www.nber.org/papers/w22208)。加密货币市场曾有动量研究，见 [Liu 与 Tsyvinski](https://www.nber.org/papers/w24877)。这些样本不证明三个币种的小时级规则有效。回归和网格只作为分散假设，不承诺盈利。
 
 验证顺序为固定参数、同一输入回测与模拟逐事件对账、时间切分与滚动测试、成本及延迟压力、独立前向记录。任何之前已经查看过的历史切片均不算全新盲测。拒绝以累计收益最高为由自动切换策略。先验收正确性和可恢复性，再报告经济性。性能基准和剩余风险见交付验证记录。
+
+## 补充决策 · 单次持仓止损后是否还允许计算新信号
+
+固定参数的 10 个独立起点实验全部最终停机。造成停机的一条路径是单笔持仓触发成本止损，随后其所在策略永久停用。这个现象可能解释低暴露，不能据此推断允许再入场会改善收益。
+
+对照 [Freqtrade 的保护机制](https://github.com/freqtrade/freqtrade/blob/develop/docs/includes/protections.md)，[CooldownPeriod](https://github.com/freqtrade/freqtrade/blob/develop/freqtrade/plugins/protections/cooldown_period.py#L24)（88be3a58）从已结束交易计算锁定时间，[StoplossGuard](https://github.com/freqtrade/freqtrade/blob/develop/freqtrade/plugins/protections/stoploss_guard.py#L75)（4a7271cf）可以按多次止损限制后续交易，[测试](https://github.com/freqtrade/freqtrade/blob/develop/tests/plugins/test_protections.py#L441)（2c8ef2c2）覆盖冷却期。对应的 [LEAN 单证券风险模型](https://github.com/QuantConnect/Lean/blob/master/Algorithm.Framework/Risk/MaximumDrawdownPercentPerSecurity.py#L38)（0504e949）在退出时取消相关预测。两个项目都提示需要区分退出执行、信号有效性和后续准入。不复制上游代码。
+
+保留默认永久停用。另提供可选的固定等待期，只影响单次持仓相对成本止损。与立即重启并重置账户相比，等待至整份策略分账完全卖清、没有挂单，再等待 N 根并从空目标重新决策，可保留组合高水位、日初基线和连续亏损计数。成本是需要持久化冷却状态，以及新增对部分卖出、残仓、重启和人工停止的回归。单次持仓保护、策略回撤、连续亏损及账户硬保护并发时，永久停机优先。任何余额未清时都不能开始计时。手动停止永远不自动解除。
+
+固定实验方案为一小时周期的 24 根冷却，与原始零冷却设置（永久停用）比较。用相同输入和原有的十个 180 天区间，只改变这一项，报告配对收益、回撤、成交和停机差异，不按收益挑选等待期。因为已查看对照组，属于探索性实验。不会替换默认组合或触发外部交易。

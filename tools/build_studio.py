@@ -33,7 +33,7 @@ WHEELS={
 }
 SOURCE=[
     "start-studio.bat","stop-studio.bat","install-studio.bat","tools/studio.py",
-    "tools/studio_demo.py","tools/studio_validate.py","tools/studio_forward.py",
+    "tools/studio_demo.py","tools/studio_validate.py","tools/studio_forward.py","tools/studio_load.py",
     "bridge/requirements-studio.txt","web/studio.html","web/js/studio.js","web/js/studio-plots.js",
     "web/css/astra.svg","web/css/studio.css","web/fonts/InstrumentSerif-Regular.ttf",
     "web/fonts/JetBrainsMono-wght.ttf","web/fonts/OFL-InstrumentSerif.txt","web/fonts/OFL-JetBrainsMono.txt",
@@ -42,7 +42,8 @@ SOURCE=[
                                              "execution","instance","ledger","market","metrics",
                                              "replay","research","service","strategies")),
 ]
-DOCS=["docs/ARCHITECTURE_V2.md","docs/STUDIO.md","docs/VALIDATION_V2.md","docs/STUDIO_PROMPT.md"]
+DOCS=["docs/ARCHITECTURE_V2.md","docs/STUDIO.md","docs/VALIDATION_V2.md","docs/STUDIO_PROMPT.md",
+      "docs/LIVE_CHECKLIST.md"]
 
 
 def checksum(path):
@@ -93,6 +94,8 @@ def seed(source,root,days,full):
     keys=[]
     if full:
         keys.append(service.study({},"全历史 · 默认保护线与停机",None,end,False))
+        solo={"books":[dict(id="grid",weight=80,window=72,symbol=SYMBOLS[0])]}
+        keys.append(service.study(solo,f"最近 {days} 天 · BTC 分层仓位对照",end-days*24*HOUR,end,False))
     keys.append(service.study({},f"最近 {days} 天 · 三策略稳健性",end-days*24*HOUR,end,True))
     for key in keys:
         if not service.reproduce(key)["passed"]:

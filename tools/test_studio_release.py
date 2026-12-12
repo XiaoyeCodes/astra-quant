@@ -90,6 +90,10 @@ def check(archive,screen):
                     page.locator(".history a").first.click()
                     page.locator("#plot").wait_for()
                     page.screenshot(path=screen/"portable-report.png")
+                    if len(status["reports"])>1:
+                        page.locator('[data-action="contrast"]').click()
+                        page.locator('#comparison:has-text("根对齐")').wait_for()
+                        page.locator("#benchmarks").screenshot(path=screen/"portable-comparison.png")
                     browser.close()
                     assert not errors,errors
             for study in status["reports"]:

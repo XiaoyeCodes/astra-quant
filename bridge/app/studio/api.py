@@ -23,7 +23,7 @@ from starlette.staticfiles import StaticFiles
 from .. import llm
 from ..config import settings
 from ..security import LocalOnlyGuard
-from . import advisory, backup, demo
+from . import advisory, backup, demo, research
 from .engine import ENGINE
 from .instance import Lease, InUse
 from .ledger import Conflict, IntegrityError
@@ -242,6 +242,8 @@ class Runtime:
                 return await thread(svc.detail,key)
             if p=="verify":
                 return await thread(svc.verify,key)
+            if p=="contrast":
+                return await thread(research.contrast,svc.db,key,args.get("with"))
             if p=="report":
                 doc=await thread(svc.db.report,key)
                 doc["events"]=doc["events"][-200:]

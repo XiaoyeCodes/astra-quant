@@ -293,8 +293,9 @@
       ${stat('收盘最大回撤',pct(m.maxDD),'年化夏普 '+num(m.sharpe),m.maxDD?'down':'')}
       ${stat('平均持仓',pct(m.avgExposure),'持仓 '+num(m.activeBars,0)+' / '+num(m.bars,0)+' 根')}
       </div>${risk?`<p class="alert">首次触发保护　${first}</p>`:''}
+      ${m.flatAt?`<p class="alert">账户清空于 ${date(m.flatAt)} UTC。其后 ${num(m.afterFlat,0)} 根未再交易，占全期 ${pct(m.afterFlat/Math.max(1,m.bars))}。</p>`:''}
       ${d.curve.length?`<hr class="sep"><div class="row heading"><h2>权益走势</h2><div class="actions"><span class="legend up">组合</span><span class="legend blue">${sym(d.benchmark)} 买入持有</span><span class="legend down">回撤</span></div></div>${chart(true)}
-        <p class="muted">图表按时间抽样，指标使用完整序列。基准按开盘买入并扣除入场成本，期末按市值计算，未强制清仓。</p>`:empty('等待第一个收盘','推进回放或等待前向模拟的下一根收盘线。')}
+        <p class="muted">图表按时间抽样，指标使用完整序列。基准按${d.mode==='paper'?'启动前最近收盘':'首根开盘'}买入并扣除入场成本，期末按市值计算，未强制清仓。</p>`:empty('等待第一个收盘','推进回放或等待前向模拟的下一根收盘线。')}
     </section>
     <section class="panel">${heading('绩效与交易成本',m.smallSample?pill('卖出不足 30 笔 · 样本偏少','warn'):pill('卖出 '+m.sells+' 笔'))}
       <div class="grid">
@@ -363,13 +364,42 @@
       ${table(['训练起点','测试区间 UTC','>窗口倍数','>训练收益','>测试收益','>测试回撤','>测试卖出'],e.walkForward.map(f=>`<tr><td>${date(f.trainStart,10)}</td><td>${date(f.testStart,10)} → ${date(f.end,10)}</td>${ncell(f.scale)}${gain(f.train.total)}${gain(f.test.total)}${ncell(pct(f.test.maxDD))}${ncell(f.test.sells,f.test.smallSample?'warn':'')}</tr>`))}
       <p class="sub">训练阶段按累计收益减最大回撤选择窗口，后续测试段不参与该次选择。黄色卖出数小于 30。成本等压力参数受输入上下限约束。</p></section>`+bootstrap;
   }
+  function references(d) {
+    if(!d.passive) return '';
+    const others=state.reports.filter(r=>r.id!==d.id&&r.scope===d.comparisonGroup);
+    return `<section class="panel" id="benchmarks">${heading('同一行情下的对照','<small>回测区间与入场成本相同</small>')}
+      ${table(['持有方式','>初始配置','>净收益','>最大回撤'],[['现金',d.passive.cash],
+        [sym(d.benchmark)+' 满仓',d.passive.single],['所选标的等额买入',d.passive.basket]].map(([name,b])=>
+          `<tr><td>${name}</td>${ncell(pct(b.initialWeight))}${gain(b.total)}${ncell(pct(b.maxDD))}</tr>`))}
+      <p class="sub">现金按零利息计算。等额买入的初始配置受组合与单币种上限约束。被动基准只在起点买入一次，不再调仓，忽略最小手数和成交量。</p>
+      <hr class="sep">${heading('与其他报告比较',pill(others.length+' 份可比'))}
+      ${others.length?`<div class="form-grid two"><label class="field">对比报告<select id="against">${others.map(r=>option(r.id,r.title+' · '+date(r.created),null)).join('')}</select></label>
+        <div class="actions">${action('contrast','对比两份报告','compact')}</div></div><div id="comparison" aria-live="polite"></div>`:
+        '<p class="subtle">可复制本报告的参数，更换策略或调整风控，运行后在这里比较。</p>'}
+      <p class="sub">仅匹配相同引擎、正式区间行情、周期、标的顺序、本金、交易规则、费用、滑点、延迟与参与率的报告。预热期可以不同。</p>
+      </section>`;
+  }
+  async function contrast() {
+    const a=report, key=$('#against').value;
+    const [b,diff]=await Promise.all([api('report?id='+key),api('contrast?id='+a.id+'&with='+key)]);
+    if(report!==a||$('#against')?.value!==key) return;
+    const fields={...costs,...limits,books:['策略与预算']};
+    const changed=diff.changed.map(k=>esc(fields[k]?.[0]||k)).join('、')||'无';
+    const rows=[['组合收益','total',pct],['最大回撤','maxDD',pct],['平均仓位','avgExposure',pct],
+      ['持仓超过 1% 的周期','activeBars',x=>num(x,0)],['手续费','fees',num],['滑点','slippage',num],['卖出笔数','sells',x=>num(x,0)]];
+    $('#comparison').innerHTML=`<div class="note">A　${esc(a.title)}<br>B　<a href="#report/${b.id}">${esc(b.title)} ↗</a><br>参数差异　${changed}</div>
+      ${table(['指标','>A / 当前','>B / 对照','>A − B'],rows.map(([k,f,format])=>
+        `<tr><td>${k}</td>${ncell(format(a.metrics[f]))}${ncell(format(b.metrics[f]))}${ncell(format(diff.delta[f]))}</tr>`))}
+      <p class="subtle">${num(diff.bars,0)} 根对齐，双方同时持仓超过 1% 有 ${num(diff.bothActive,0)} 根。逐周期收益相关系数 ${num(diff.correlation,3)}。</p>
+      ${a.metrics.smallSample||b.metrics.smallSample?'<p class="alert">至少一份报告的卖出不足 30 笔。留意持仓差异和停机时间，避免按区间收益直接选策略。</p>':''}`;
+  }
   async function reportView(id,gen) {
     const d=await api('report?id='+id);
     if(gen!==generation) return;
     report=d;
     page.innerHTML=hero('02　/　STUDY REPORT',d.title,date(d.start)+' → '+date(d.end)+' UTC　·　期末按收盘估值',
       `<a href="#lab" class="btn">研究设置</a>${action('reproduce','核对复现')}${action('reuse','复制参数','primary')}`)+
-      `<div class="layout"><div class="stack"><div id="repro" class="note" hidden></div>${overview(d)}${allocation(d)}${robustness(d)}${manifest(d)}${journal(d)}</div>
+      `<div class="layout"><div class="stack"><div id="repro" class="note" hidden></div>${overview(d)}${references(d)}${allocation(d)}${robustness(d)}${manifest(d)}${journal(d)}</div>
         <aside class="stack">${archives(id)}<div class="note">回测包含模拟成本，交易所精度采用单次快照。极端行情、排队和实际网络延迟可能改变结果。</div></aside></div>`;
     plots.display(d.curve,true,d.config.capital);
   }
@@ -642,6 +672,7 @@
         start:d.mode==='paper'?null:d.start,end:d.mode==='paper'?null:d.end};
       location.hash='lab'; return;
     }
+    if(key==='contrast') { await contrast(); return; }
     if(key==='reproduce') {
       const id=report.id;
       const proof=await task('reproduce',{id},'使用原始参数、行情与精度复跑');
@@ -685,6 +716,9 @@
     }
     if(['pause','resume','archive','seal','review','halt','recover','advance'].includes(key)) await control(button,key);
   }
+  document.addEventListener('change',ev=>{
+    if(ev.target.id==='against') $('#comparison').textContent='';
+  });
   document.addEventListener('click',async ev=>{
     const button=ev.target.closest('button[data-action]');
     if(!button || busy || button.disabled) return;

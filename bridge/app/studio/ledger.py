@@ -44,6 +44,9 @@ CREATE TABLE IF NOT EXISTS reports(
 CREATE TABLE IF NOT EXISTS report_samples(
     report TEXT PRIMARY KEY REFERENCES reports(id), packed BLOB NOT NULL
 );
+CREATE TABLE IF NOT EXISTS report_scope(
+    report TEXT PRIMARY KEY REFERENCES reports(id), scope TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS journal(
     run TEXT NOT NULL REFERENCES runs(id), revision INTEGER NOT NULL, ts INTEGER NOT NULL,
     action TEXT NOT NULL, event_count INTEGER NOT NULL, bar_count INTEGER NOT NULL,
@@ -335,7 +338,8 @@ class Ledger:
     def reports(self):
         with self.transaction() as db:
             return [dict(row) for row in db.execute(
-                "SELECT id,created,title FROM reports ORDER BY created DESC LIMIT 100")]
+                "SELECT id,created,title,scope FROM reports LEFT JOIN report_scope ON report=id "
+                "ORDER BY created DESC,id LIMIT 100")]
 
     def full_curve(self,doc):
         if "samplesHash" not in doc:
@@ -366,6 +370,8 @@ class Ledger:
             packed=zlib.compress(raw,level=3)
         with self.transaction(True) as db:
             db.execute("INSERT INTO reports VALUES(?,?,?,?,?)",(safe_id(key),now_ms(),title,encode(body),digest(body)))
+            if body.get("comparisonGroup"):
+                db.execute("INSERT INTO report_scope VALUES(?,?)",(key,body["comparisonGroup"]))
             if packed is not None:
                 db.execute("INSERT INTO report_samples VALUES(?,?)",(key,packed))
 

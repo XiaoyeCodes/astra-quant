@@ -7,7 +7,7 @@ import json
 
 from .engine import Portfolio, ENGINE
 from .market import HOUR, DEFAULT_RULES, digest, encode
-from .metrics import bootstrap, performance, sampled
+from .metrics import bootstrap, performance, sampled, corr, max_dd, returns
 from .strategies import checked, warmup
 
 
@@ -52,11 +52,55 @@ def simulate(c, data, rules=None, start=None, end=None, name="study", stepped=Fa
     return Result(engine,rows,events,perf,bm)
 
 
+def passive(c,data,start,end,bm):
+    """Fixed initial holdings. No hindsight sizing by the strategy's realised exposure."""
+    assets=c["symbols"]
+    budget=min(c["gross"],c["perAsset"]*len(assets))/100
+    def line(symbols,fraction):
+        initial=1-fraction
+        each=fraction/len(symbols)
+        units={s:each/(data[s][start].o*(1+c["slipBps"]/10000)*(1+c["feeBps"]/10000))
+               for s in symbols}
+        path=[1]+[initial+sum(units[s]*data[s][i].c for s in symbols) for i in range(start,end)]
+        return dict(initialWeight=fraction,total=path[-1]-1,maxDD=max_dd(path))
+    return dict(cash=dict(initialWeight=0.,total=0.,maxDD=0.),single=line([bm],1.),
+                basket=line(assets,budget))
+
+
+def comparison_group(c,rules,series_hash):
+    # Different warmups may precede the same evaluation calendar.
+    keys=("hours","symbols","capital","feeBps","slipBps","delay","participation")
+    return digest([ENGINE,series_hash,rules,{k:c[k] for k in keys}])
+
+
+def contrast(ledger,left,right):
+    if left==right:
+        raise ValueError("请选择另一份报告")
+    a,b=ledger.report(left),ledger.report(right)
+    if (not a.get("comparisonGroup") or a["comparisonGroup"]!=b.get("comparisonGroup")
+            or a["start"]!=b["start"] or a["end"]!=b["end"]):
+        raise ValueError("对比要求引擎、正式区间行情、周期、标的顺序、本金、成本、延迟、参与率和交易规则相同")
+    x,y=ledger.full_curve(a),ledger.full_curve(b)
+    if not x or len(x)!=len(y) or any(u["ts"]!=v["ts"] for u,v in zip(x,y)):
+        raise ValueError("研究权益序列没有对齐")
+    def ret(r):
+        return returns([a["config"]["capital"]]+[u["equity"] for u in r])
+    ma,mb=a["metrics"],b["metrics"]
+    diff=[k for k in a["config"] if a["config"][k]!=b["config"].get(k)]
+    return dict(left=left,right=right,bars=len(x),changed=diff,correlation=corr(ret(x),ret(y)),
+                bothActive=sum(u["gross"]>.01 and v["gross"]>.01 for u,v in zip(x,y)),
+                delta={k:ma[k]-mb[k] for k in ("total","maxDD","fees","slippage","avgExposure","sells","activeBars")},
+                comparisonGroup=a["comparisonGroup"])
+
+
 def report(result, data, start, end):
     engine, perf = result.engine, result.metrics
     c = engine.c
     watch = {s:bars[start-warmup(c)+1:end] for s,bars in data.items()}
+    period=digest({s:bars[start:end] for s,bars in data.items()})
     return dict(version=ENGINE, config=c, rules=engine.rules, metrics=perf, benchmark=result.benchmark,
+                periodHash=period,comparisonGroup=comparison_group(c,engine.rules,period),
+                passive=passive(c,data,start,end,result.benchmark),
                 start=result.rows[0]["ts"]-HOUR*c["hours"], end=result.rows[-1]["ts"],
                 historyHash=digest(watch), settingsHash=digest([ENGINE,c,engine.rules]),
                 eventsHash=digest(result.events), curve=sampled(result.rows),

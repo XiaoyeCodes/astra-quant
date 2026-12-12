@@ -154,6 +154,33 @@ class StudioHTTP(unittest.TestCase):
         self.assertNotIn("input",doc)
         self.assertGreater(doc["entry"],doc["created"])
 
+    def test_contrast_common_window_only_and_passive_benchmark(self):
+        svc=self.rt.service
+        left=boundary()-200*HOUR
+        key=svc.study(single(),begin=left)
+        alt=single()
+        alt["books"][0]["window"]=36
+        other=svc.study(alt,begin=left)
+        x,y=svc.db.report(key),svc.db.report(other)
+        self.assertEqual(x["comparisonGroup"],y["comparisonGroup"])
+        self.assertNotEqual(x["historyHash"],y["historyHash"])
+        self.assertAlmostEqual(x["passive"]["single"]["total"],x["metrics"]["benchmark"])
+        self.assertAlmostEqual(x["passive"]["basket"]["initialWeight"],.8)
+        self.assertEqual(x["passive"]["cash"]["total"],0)
+        def compare(ref):
+            return self.c.get(self.url+"contrast",params={"id":key,"with":ref})
+        d=compare(other).json()
+        self.assertEqual(d["changed"],["books"])
+        self.assertEqual(d["bars"],200)
+        self.assertAlmostEqual(d["delta"]["total"],x["metrics"]["total"]-y["metrics"]["total"])
+        for bad in (key,svc.study(dict(alt,feeBps=15),begin=left),svc.study(alt,begin=left+HOUR)):
+            self.assertEqual(compare(bad).status_code,400)
+        # Same dates, changed underlying volume. The saved reports remain readable individually.
+        rows=list(svc.market.read(BTC))
+        rows[-3]=rows[-3]._replace(v=555)
+        atomic(svc.market.path(BTC),rows)
+        self.assertEqual(compare(svc.study(alt,begin=left)).status_code,400)
+
     def test_ai_defers_scoring_and_separates_overlapping_windows(self):
         svc=self.rt.service
         start=boundary()

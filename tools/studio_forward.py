@@ -76,9 +76,10 @@ async def monitor(root,periods,target):
             return [{k:v for k,v in r.items() if k!="benchmark"} for r in seq]
         parity=dict(events=expected.events==events,samples=trading(rows)==trading(expected.rows),
                     state=expected.engine.state==d["state"])
-        evidence.update(parity=parity,events=events,rows=rows,
+        evidence.update(parity=parity,events=events,rows=rows,compare=rt.service.compare(key),
+                        timing=check["timing"],version=d["version"],
                         inputHash=digest({s:v[a-168:a+periods] for s,v in x.items()}))
-        if not all(parity.values()):
+        if not all(parity.values()) or check["timing"]["timely"]!=periods:
             raise RuntimeError("前向模拟和回测存在差异 "+str(parity))
         evidence["passed"]=True
         print("verified",parity,flush=True)

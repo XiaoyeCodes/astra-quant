@@ -25,7 +25,7 @@ def describe(result):
     first=m["firstRisk"]
     stop=next((e for e in result.events if e["kind"]=="flat" and not e.get("book")),None)
     return dict(**m,stop=stop["ts"] if stop else None,status=result.engine.state["status"],
-                firstRiskHour=(first["ts"]-result.rows[0]["ts"])//HOUR if first else None,
+                firstRiskHour=(first["ts"]-result.rows[0]["ts"])//HOUR+result.engine.c["hours"] if first else None,
                 cash=result.rows[-1]["cash"],pending=len(result.engine.state["pending"]))
 
 
@@ -91,7 +91,8 @@ def validate(data,begin=None,end=None,quick=False):
         print(name,run.metrics["total"],run.metrics["trades"],elapsed,"s",flush=True)
         if name=="all":
             rep=report(run,x,a,n)
-            result["proof"]={k:rep[k] for k in ("settingsHash","historyHash","eventsHash","monteCarlo")}
+            result["proof"]={k:rep[k] for k in ("settingsHash","historyHash","periodHash","eventsHash",
+                                                "monteCarlo","passive")}
         del run
     print("running rolling tests",flush=True)
     result["evaluation"]=evaluation(c,x,rules,recent if quick else warmup(c)-1,n)
@@ -114,6 +115,7 @@ def instant(text):
     d=datetime.fromisoformat(text.replace("Z","+00:00"))
     if d.tzinfo is None:
         d=d.replace(tzinfo=timezone.utc)
+    d=d.astimezone(timezone.utc)
     if d.minute or d.second or d.microsecond:
         raise ValueError("需要 UTC 整点")
     return int(d.timestamp()*1000)

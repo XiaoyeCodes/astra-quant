@@ -97,6 +97,7 @@ def performance(c, rows, events, benchmark, books):
         worst = max(worst,streak)
     fees = sum(t["fee"] for t in trades)
     avg = sum(r["gross"] for r in rows)/max(1,bars)
+    flat=next((e["ts"] for e in events if e["kind"]=="flat" and not e.get("book")),None)
     legs = {k:returns([b["initial"]]+[r["nav"][k] for r in rows]) for k,b in books.items()}
     correlations = [{"a":k,"b":l,"rho":corr(legs[k],legs[l])}
                     for k in legs for l in legs if k < l]
@@ -112,6 +113,7 @@ def performance(c, rows, events, benchmark, books):
         fees=fees, feeShare=fees/initial, slippage=sum(t["slippage"] for t in trades),
         turnover=sum(t["cost"] for t in trades)/initial, avgExposure=avg,
         activeBars=sum(r["gross"]>.01 for r in rows), bars=bars,
+        flatAt=flat,afterFlat=sum(r["ts"]>flat for r in rows) if flat else 0,
         benchmark=benchmark, excess=total-benchmark if benchmark is not None else None,
         matchedExposureBenchmark=benchmark*avg if benchmark is not None else None,
         rejected=sum(e["kind"]=="reject" for e in events),
