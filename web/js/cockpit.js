@@ -75,7 +75,7 @@
     const follow=A.camMode==='follow',tower=A.viewStyle==='holo';
     pressed($('deckCam'),follow);put('deckCam',tower?'镜头居中':'跟随价格');
     $('deckTrack').hidden=!(follow&&tower);pressed($('deckTrack'),A.holoTrack);
-    put('guide',follow?(tower&&!A.holoTrack?'居中镜头':'跟随收盘价'):A.reduceMotion?'手动旋转':'自动环绕');
+    put('guide',follow?(tower&&!A.holoTrack?'居中镜头':data?.overlay.live?'跟随现价':'跟随收盘价'):A.reduceMotion?'手动旋转':'自动环绕');
   }
   function scene(){
     if(!data||root.hidden) return;
@@ -129,9 +129,40 @@
     const col=values.at(-1)>=values[0]?A.C.bull:A.C.bear;
     html('eqSpark','<svg viewBox="0 0 248 44" preserveAspectRatio="none" aria-label="账本收盘权益"><path d="'+path+'L248 44H0Z" fill="'+col+'" opacity=".1"/><path d="'+path+'" stroke="'+col+'" fill="none" stroke-width="1.4"/><path d="M0 '+y(values[0])+'h248" stroke="#a4b4c677" stroke-dasharray="2 4"/></svg>');
   }
+  function quote(q,status){
+    const s=data;
+    if(!s||root.hidden||!context || (q && (aligned||aligning||q.symbol!==s.focus.symbol)))return;
+    const view=s.overlay, prev=view.ticker?.last, price=q?.last??s.ticker?.last;
+    const changed=price!==prev, switched=!!view.live!==!!q;
+    const state=$('quoteState'), clock=$('quoteTime');
+    state.dataset.feed=status;
+    state.textContent=({ws:'实时 1s',rest:'备用报价',connecting:'连接中',stale:'行情延迟',
+      disabled:'仅收盘',aligned:aligning?'读取中':'账本收盘'})[status];
+    state.title=q?'Bitget 现货最近成交价，时间为交易所报价时间。下方为已收盘 K 线或盘口。':
+      (aligned?'价格已固定在账本收盘时点':'暂无实时价，显示最近一根已收盘 K 线');
+    clock.textContent=q?new Date(q.ts).toISOString().slice(11,19)+' UTC':s.ticker?period(s.step)+' 收盘':'';
+    if(q) clock.dateTime=new Date(q.ts).toISOString();
+    else clock.removeAttribute('datetime');
+    if(changed || switched || A.state!==view) value('lastPx',price);
+    if(q && view.live && changed && !A.reduceMotion && A.state===view){
+      $('lastPx').animate?.([{color:price>prev?'#86d4ff':'#ffab8b'},{}],{duration:480});
+    }
+    const span=Math.max(1,Math.round(24*H/s.step)),day=s.candles.at(-span-1);
+    const base=day||s.candles.at(-2),change=q?.change??(base?price/base[4]-1:null);
+    $('lastChg').className=tag(change);
+    put('lastChg',change!==null?A.fmtPct(change*100)+' '+(q||day?'24H':'上一根'):'等待行情');
+    // Only this visual layer follows ticks. The closed series and account snapshot stay intact.
+    view.live=!!q;
+    view.ticker=q||s.ticker;
+    if(A.state===view && s.candles.length && (changed||switched)){
+      if(switched)controls();
+      if(active)active.mod.refreshQuote(view);
+      else A.Projection.update(view);
+    }
+  }
   function hud(s){
     const m=s.metrics,last=s.candles.at(-1),name=s.focus.symbol;
-    const quote=s.ticker,book=s.book,price=quote?.last;
+    const quote=s.ticker,book=s.book;
     const pending=s.orders.filter(o=>o.side==='buy').length;
     const gross=s.exposure/s.equity;
     put('eqKind',s.doc?s.label+'权益':'模拟权益');
@@ -145,13 +176,8 @@
     put('grossText','仓位 '+(m?pc(gross):'—'));put('bookState',s.status);
     html('deckLegs',s.legs.length?s.legs.map(leg=>'<span>'+esc(leg.label)+' '+leg.weight+'%</span>').join(''):'<a href="#lab">创建策略组合 ↗</a>');
     $('focusSel').value=name;
-    value('lastPx',price);
-    const span=Math.max(1,Math.round(24*H/s.step)),day=s.candles.at(-span-1);
-    const prev=day||s.candles.at(-2),change=prev?price/prev[4]-1:null;
-    $('lastChg').className=tag(change);
-    put('lastChg',prev?A.fmtPct(change*100)+'　'+(day?'24H':'上一根'):'等待行情');
     const readings=book?[['买一',fmt(quote.bid)],['卖一',fmt(quote.ask)],['点差',fmt(quote.ask-quote.bid,2)]]:
-      [['开盘',fmt(last?.[1])],['高 / 低',last?fmt(last[2])+' / '+fmt(last[3]):'—'],['成交量',last?A.fmtCompact(last[5]):'—']];
+      [[period(s.step)+' 开盘',fmt(last?.[1])],['高 / 低',last?fmt(last[2])+' / '+fmt(last[3]):'—'],['成交量',last?A.fmtCompact(last[5]):'—']];
     html('deckQuotes',list([...readings,['收盘 UTC',stamp(s.end)]]));
     const buys=s.trades.filter(x=>x.side==='buy'),sells=s.trades.filter(x=>x.side==='sell');
     const totalCost=(xs,k='cost')=>xs.reduce((n,x)=>n+x[k],0);
@@ -200,7 +226,10 @@
     const s=model.build(status,chosen,doc,aligned?.symbol||symbol,aligned?.rows||(micro?live.rows:rows),
       aligned?aligned.hours*H:step,book);
     s.overlay.asOf=aligned?s.end:null;
-    data=s;hud(s);scene();
+    data=s;hud(s);
+    if(aligned||aligning)context.quotes.pin(symbol);
+    else context.quotes.watch(symbol);
+    scene();
     A.Lattice.update(s);
     A.Pulse.update({...s,orders:s.overlay.orders,trades:s.overlay.trades,closed:s.timed?s.closed:[]});
     A.Graph.studio(s,model.topology(s));
@@ -383,5 +412,5 @@
     loadSource();
     if(minute&&(!context.live||prev?.symbol!==next.symbol)) pulse();
   }
-  window.StudioDeck={show,hide,resetInterval:()=>setMinute(false)};
+  window.StudioDeck={show,hide,quote,resetInterval:()=>setMinute(false)};
 })();

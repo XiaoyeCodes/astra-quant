@@ -88,6 +88,15 @@ html.has-deck{background:#07080b}
 .hud-number.big{font-size:clamp(16px,1.6vw,26px)}
 #cockpit #focusSel{border:0;border-radius:0;border-bottom:1px solid var(--ice);background-color:transparent;color:var(--chalk);font-size:12px;font-weight:600;padding:3px 0;margin-top:5px}
 #lastChg,#deckDate{font-size:11px;line-height:1.6}
+#quoteState{display:inline-flex;gap:6px;align-items:center;margin-right:auto;font:500 10px var(--mono);letter-spacing:0;white-space:nowrap;color:#a4b8ce}
+#quoteState::before{content:"";width:5px;height:5px;border-radius:50%;background:currentColor;box-shadow:0 0 7px currentColor}
+#quoteState[data-feed=ws]{color:#79e3d0}
+#quoteState[data-feed=rest]{color:#8dc3ff}
+#quoteState[data-feed=stale]{color:#ffb18c}
+.quote-meta{display:flex;align-items:baseline;justify-content:space-between;gap:2px 6px;flex-wrap:wrap}
+#quoteTime{font:400 10px var(--mono);color:#9cb8d2;white-space:nowrap}
+#lastChg{margin-left:auto;white-space:nowrap}
+@media(max-width:520px){.hud-tr .hud-cap em{display:none}.hud-tr .hud-cap{flex-wrap:wrap}.quote-meta{justify-content:flex-end}}
 .hud-grid,.deck-kv{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px 13px;border-top:1px solid var(--ice);padding-top:10px;margin-top:10px}
 .hud-grid div,.deck-kv div,.hud-between,#flowList div{display:flex;align-items:center;justify-content:space-between;gap:5px}
 .hud-grid dt,.deck-kv dt{font:11px "Microsoft YaHei UI",sans-serif;text-align:left}

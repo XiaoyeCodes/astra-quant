@@ -1,4 +1,5 @@
 # Pinned to the versions verified in the paper-trading tests; bump deliberately and re-run tests/
 starlette==1.9.0
 uvicorn[standard]==0.54.0
+websockets==16.0
 ccxt==4.5.90

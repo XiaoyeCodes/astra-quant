@@ -1,3 +1,4 @@
 # Independent from the optional OctoBot / ccxt stack.
 starlette==1.9.0
 uvicorn==0.56.0
+websockets==16.0

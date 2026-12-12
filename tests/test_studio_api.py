@@ -181,7 +181,7 @@ class StudioHTTP(unittest.TestCase):
         self.assertIn('id="cockpit"',page.text)
         self.assertNotIn('/js/demo.js',page.text)
         self.assertNotIn('/js/feed.js',page.text)
-        for name in ("vendor/three.min.js","css/cockpit.css","js/cockpit.js","js/cockpit-model.js",
+        for name in ("vendor/three.min.js","css/cockpit.css","js/cockpit.js","js/cockpit-model.js","js/studio-quotes.js",
                      "js/cockpit-canvas.js","js/halo.js","js/tower.js","js/lattice.js","js/graph.js","js/pulse.js"):
             self.assertIn(name,page.text)
             self.assertEqual(self.c.get("/"+name).status_code,200,name)
@@ -193,6 +193,21 @@ class StudioHTTP(unittest.TestCase):
             self.assertEqual([b[0] for b in rows],list(range(end-10*step,end,step)))
             for ts in (end+1,end-1000*step,boundary()+168*step):
                 self.assertEqual(self.c.get(query+str(ts)).status_code,400)
+
+    def test_quote_endpoint_is_display_only_and_rejects_unknown_markets(self):
+        path=self.url+"quote?symbol="
+        self.rt.quotes.enabled=False
+        self.assertEqual(self.c.get(path+"BTCUSDT").json(),dict(status="disabled",symbol="BTCUSDT"))
+        self.assertEqual(self.c.get(path+"OTHER").status_code,400)
+        self.assertEqual(self.c.get(self.url+"quote").status_code,400)
+        before=self.rt.service.market.path(BTC).read_bytes()
+        with patch.object(self.rt.quotes,"snapshot",return_value=dict(status="ok",symbol=BTC,last=123.45)) as take:
+            result=self.c.get(path+BTC)
+            take.assert_called_once_with(BTC)
+        self.assertEqual(result.headers["cache-control"],"no-store")
+        self.assertEqual(result.json()["last"],123.45)
+        self.assertEqual(self.rt.service.market.path(BTC).read_bytes(),before)
+        self.assertEqual(self.rt.service.listing(),[])
 
     def test_cockpit_pulse_is_public_closed_cached_and_read_only(self):
         path=self.url+"pulse?symbol="

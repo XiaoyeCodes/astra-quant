@@ -269,6 +269,11 @@
   };
   halo.setActive = function (on) { active = on; if (on && ready) { resize(); if (A.state) halo.update(A.state); } };
   halo.applyVisibility = function () { lastKey = ''; if (state) halo.update(state); };
+  // The render loop reads the shared ticker. Only reframe if it leaves the price range.
+  halo.refreshQuote = s => {
+    const p=s.ticker.last;
+    if (state!==s || p<tLo || p>tHi) halo.update(s);
+  };
 
   /* ---------------------------------------------------------- data in -- */
   halo.update = function (s) {
@@ -287,11 +292,11 @@
     if (!price || !s.candles || !s.candles.length) return;
     candles = s.candles.map((c) => c.slice());
     const last = candles[candles.length - 1];
-    last[4] = price; last[2] = Math.max(last[2], price); last[3] = Math.min(last[3], price);
-    ind = A.Ind.compute(candles, price);
+    if (!s.studio) { last[4] = price; last[2] = Math.max(last[2], price); last[3] = Math.min(last[3], price); }
+    ind = A.Ind.compute(candles, last[4]);
 
     const view = candles.slice(-N), off = candles.length - view.length;
-    let fLo = Infinity, fHi = -Infinity;
+    let fLo = price, fHi = price;
     const take = (v) => { if (v !== null && v !== undefined && isFinite(v)) { fLo = Math.min(fLo, v); fHi = Math.max(fHi, v); } };
     view.forEach((c) => { take(c[2]); take(c[3]); });
     ['ma7', 'ma25', 'ma99'].forEach((k) => { if (vis[k]) ind[k].slice(off).forEach(take); });
@@ -307,7 +312,7 @@
 
     syncOrders(orders, price);
     syncPositions(positions);
-    const key = `${candles.length}|${last[0]}|${A.fmtPx(price)}|${JSON.stringify(vis)}|${A.camMode}`;
+    const key = `${candles.length}|${last[0]}|${A.fmtPx(last[4])}|${JSON.stringify(vis)}|${A.camMode}`;
     if (key !== lastKey) { lastKey = key; rebuild(true); }
 
     const fills = s.trades.filter((t) => t.symbol === sym);
@@ -517,7 +522,7 @@
     // live price
     core.position.copy(onRing(NOW_A, yP)); core.material.opacity = 0.7 + 0.3 * Math.sin(t * 3);
     sweep.position.y = yP;
-    const txt = A.fmtPx(price);
+    const txt = state.studio ? A.fmt(price) : A.fmtPx(price);
     const riding = true; // the live price rides above the newest candle in both camera modes
     if (txt !== priceTagText || priceTag.userData.riding !== riding) {
       freeSprite(priceTag);

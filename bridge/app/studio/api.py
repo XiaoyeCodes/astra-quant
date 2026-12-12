@@ -29,6 +29,7 @@ from .engine import ENGINE, SUPPORTED_ENGINES
 from .instance import Lease, InUse
 from .ledger import Conflict, IntegrityError
 from .market import DataError, HOUR, Market, PublicFeed, SYMBOLS, DEFAULT_RULES, encode, now_ms, validate
+from .quotes import QuoteHub
 from .service import PLAN_FORMAT, Service, active, read_plan, study_plan
 from .strategies import CATALOG, default_config
 
@@ -93,6 +94,7 @@ class Runtime:
         # Read-only display data lives outside the persisted market and paper ledger.
         self._pulse_cache={}
         self._pulse_locks={symbol:asyncio.Lock() for symbol in SYMBOLS}
+        self.quotes=QuoteHub(PublicFeed(settings.bitget_proxy), os.getenv("ASTRA_LIVE_QUOTES","1")=="1")
         self.ai=os.getenv("ASTRA_ENABLE_AI")=="1" and llm.available()
         self.auto=os.getenv("ASTRA_AUTO_SYNC","1")=="1"
         self.started=now_ms()
@@ -117,6 +119,7 @@ class Runtime:
             self.monitor=asyncio.create_task(self._monitor())
 
     async def stop(self):
+        await self.quotes.stop()
         if self.monitor:
             # Do not release the lease while a worker thread may be committing a bar.
             self.stopping.set()
@@ -295,6 +298,8 @@ class Runtime:
                                     int(args["end"]) if "end" in args else None)
             if p=="pulse":
                 return await self.pulse(args.get("symbol"))
+            if p=="quote":
+                return self.quotes.snapshot(args.get("symbol"))
             if p=="job" and key in self.jobs:
                 job=self.jobs[key]
                 if args.get("view")=="file" and job["kind"] in ("windows","intrabar","matrix") and job["state"]=="done":

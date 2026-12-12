@@ -12,13 +12,13 @@
     const ring=A.viewStyle==='halo', key=[s.focus.symbol,ring,A.camMode,A.holoTrack].join('|');
     const rows=s.candles.slice(ring?-72:-64), n=rows.length;
     if(!n)return;
-    const price=s.ticker.last, ind=A.Ind.compute(s.candles,price);
+    const price=s.ticker.last, ind=A.Ind.compute(s.candles,rows.at(-1)[4]);
     const lines=Object.entries(colors).filter(([key])=>A.vis[key]).map(([key,col])=>[ind[key].slice(-n),col]);
     if(A.vis.boll)for(const side of ['up','lo']) lines.push([ind.boll[side].slice(-n),'#719fcf']);
     const levels=A.vis.sr?[...ind.sr.sup,...ind.sr.res].map(l=>[l.price,l.name,'#bcc7d9']):[];
     for(const p of s.positions) if(p.symbol===s.focus.symbol) levels.push([p.entry,'成本',C.gold]);
     if(A.vis.orders) for(const o of s.orders) if(o.symbol===s.focus.symbol) levels.push([o.price,o.side==='buy'?'买':'卖',o.side==='buy'?C.bull:C.bear]);
-    const range=[...rows.flatMap(x=>[x[2],x[3]]),...lines.flatMap(([vs])=>vs.filter(Number.isFinite))];
+    const range=[price,...rows.flatMap(x=>[x[2],x[3]]),...lines.flatMap(([vs])=>vs.filter(Number.isFinite))];
     const hi=Math.max(...range),lo=Math.min(...range),gap=Math.max(hi-lo,price*.001);
     const home=model?.key!==key;
     model={key,ring,rows,price,levels,lines,y:p=>((lo+hi)/2-p)*(ring?.95:.82)/gap};
@@ -90,6 +90,7 @@
         if(i%2===0)line([project([-1.3,.56,i*.08]),project([1.3,.56,i*.08])],'#7da3d81c');
       }
       for(let i=-3;i<=3;i++)line([project([-1.16,i*.15,-.2]),project([1.16,i*.15,-.2])],'#94a9cb33');
+      line([project(point(0,y(price))),project(point(n-1,y(price)))],'#bbd8ff88');
     }
     const taken=[];
     c.font='11px '+C.mono;
@@ -124,7 +125,7 @@
     c.globalCompositeOperation='lighter';glow(p,'#b4e0ff',A.reduceMotion?20:22+4*Math.cos(ts*.003));c.globalCompositeOperation='source-over';
     c.textAlign='center';c.font='bold 13px '+C.mono;c.fillStyle='#eff8ff';
     c.shadowColor='#79aeff';c.shadowBlur=7;
-    c.fillText(A.fmtPx(price),p[0],project(point(n-1,y(rows.at(-1)[2])))[1]-12);
+    c.fillText(A.fmt(price),p[0],Math.min(p[1],project(point(n-1,y(rows.at(-1)[2])))[1])-12);
     c.shadowBlur=0;c.textAlign='start';
   }
   cv.addEventListener('pointerdown',e=>{drag=e;cv.setPointerCapture(e.pointerId);});

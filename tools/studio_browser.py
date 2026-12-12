@@ -26,6 +26,7 @@ from test_studio_engine import fixture
 def serve(data):
     app=create_app(data)
     app.state.runtime.auto=False
+    app.state.runtime.quotes.enabled=False
     app.state.runtime.ai=False
     config=uvicorn.Config(app,host="127.0.0.1",port=0,log_level="warning",access_log=False)
     server=uvicorn.Server(config)

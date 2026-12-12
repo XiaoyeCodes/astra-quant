@@ -168,7 +168,7 @@ class PublicFeed:
         url = self.base + endpoint + "?" + urllib.parse.urlencode(dict(category="SPOT", **params))
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({"https": self.proxy}) if self.proxy
                                              else urllib.request.ProxyHandler())
-        display_only = depth or (endpoint=="candles" and params.get("interval")=="1m")
+        display_only = depth or endpoint=="tickers" or (endpoint=="candles" and params.get("interval")=="1m")
         attempts=1 if display_only else 4
         for n in range(attempts):
             with self._rate:

@@ -71,10 +71,10 @@
         <div id="deckDate"></div>
       </section>
       <section class="hud hud-tr">
-        <div class="hud-cap">关注交易对 <em>FOCUS</em></div>
+        <div class="hud-cap"><span id="quoteState" title="Bitget 现货最近成交价，行情时间为 UTC">连接中</span>关注交易对 <em>FOCUS</em></div>
         <select id="focusSel" aria-label="驾驶舱关注交易对"><option value="BTCUSDT">BTC / USDT</option><option value="ETHUSDT">ETH / USDT</option><option value="SOLUSDT">SOL / USDT</option></select>
         <div class="hud-number" id="lastPx">—</div>
-        <div id="lastChg"></div><dl class="deck-kv" id="deckQuotes"></dl>
+        <div class="quote-meta"><time id="quoteTime"></time><span id="lastChg"></span></div><dl class="deck-kv" id="deckQuotes"></dl>
       </section>
       <section class="hud hud-bl">
         <div class="hud-cap">仓位与风险 <em>EXPOSURE</em></div>
@@ -169,5 +169,6 @@
 <script src="js/cockpit-model.js" defer></script>
 <script src="js/cockpit-canvas.js" defer></script>
 <script src="js/cockpit.js" defer></script>
+<script src="js/studio-quotes.js" defer></script>
 <script src="js/studio.js" defer></script>
 </body></html>

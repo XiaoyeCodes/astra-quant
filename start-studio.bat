@@ -9,7 +9,7 @@ if exist "runtime\python.exe" (
   set "ASTRA_DATA=%~dp0data"
   set "WEB_DIR=%~dp0web"
 )
-"%RUN%" -B -c "import sys,starlette,uvicorn;assert sys.version_info >= (3,11)" >nul 2>&1
+"%RUN%" -B -c "import sys,starlette,uvicorn,websockets;assert sys.version_info >= (3,11) and int(websockets.__version__.split('.')[0]) >= 15" >nul 2>&1
 if errorlevel 1 (
   call install-studio.bat
   if errorlevel 1 goto failed

@@ -74,7 +74,7 @@
     const ready=m.every(x=>x.current), latest=m.every(x=>x.end)?Math.min(...m.map(x=>x.end)):null;
     const jobs=state.jobs.filter(j=>j.state==='running');
     const issues=state.runs.filter(r=>r.issue);
-    $('#feed').innerHTML=`<span class="${ready?'up':'warn'}"><i class="dot"></i>${ready?'行情已更新':latest?'缓存待更新':'行情不完整'}</span>
+    $('#feed').innerHTML=`<span class="${ready?'up':'warn'}"><i class="dot"></i>${ready?'小时线已更新':latest?'小时线待更新':'小时线不完整'}</span>
       <span>共同收盘 <b class="mono">${date(latest)} UTC</b></span>
       <span class="optional">Bitget 现货　/　${m.filter(x=>x.current).length} 个交易对已更新</span>
       ${issues.length?`<a href="#risk" class="down">${issues.length} 个账户待处理</a>`:''}
@@ -94,8 +94,22 @@
       <hr class="sep"><div class="row"><small>${date(r.asOf)} UTC</small><a href="#ai">查看依据 →</a></div>`;
   }
   const chart = eq => `<div id="readout" role="status"></div><canvas id="plot" tabindex="0" class="${eq?'equity':''}" aria-label="${eq?'组合、基准和回撤曲线':'K 线与成交量'}，左右方向键查看数值"></canvas>`;
+  const quotes=window.StudioQuotes.create((name,q,status)=>{
+    if(symbol!==name || route()[0]!=='market')return;
+    window.StudioDeck?.quote(q,status);
+    const node=$('#marketPrice');
+    if(node?.dataset.symbol!==name)return;
+    const m=state.market[name], change=q?.change??m.change;
+    node.textContent=num(q?.last??m.close);
+    $('#marketChange').textContent=pct(change,true)+'　24h';
+    $('#marketChange').className='pill '+color(change);
+    const feed=q?(q.source==='ws'?'实时 · 1s':'备用报价')+'　'+date(q.ts,19).slice(11)+' UTC':
+      ({connecting:'连接中',stale:'报价延迟',disabled:'仅收盘',aligned:'已暂停现价'})[status];
+    $('#marketPriceInfo').textContent=feed+'　/　最近小时收盘价 '+num(m.close)+' · '+date(m.end)+' UTC';
+  });
   async function selectMarket(next,hours) {
     if(route()[0]!=='market'||!Object.hasOwn(state.market,next)) return;
+    if(symbol!==next) quotes.watch('');
     symbol=next;
     if(hours) { interval=hours; window.StudioDeck?.resetInterval(); }
     plots.clear();
@@ -106,7 +120,7 @@
     const cache=await Promise.all(list.map(async ([s,r])=>r.count?api('chart?symbol='+s+'&n=25&hours=1').catch(()=>null):null));
     const data=m.count ? await api('chart?symbol='+symbol+'&n=200&hours='+interval).catch(()=>null) : null;
     if(gen!==generation) return;
-    window.StudioDeck?.show({status:state,symbol,interval,rows:data?.rows||[],api,select:selectMarket});
+    const fullRows=data?.rows||[];
     if(data) data.rows=data.rows.slice(innerWidth<680?-55:-132);
     const first=data?.rows[0], last=data?.rows.at(-1);
     const actions=`<a class="btn quiet" href="#cockpit">科幻驾驶舱 ↑</a><a class="btn quiet" href="#books">模拟账户　${state.runs.filter(d=>!d.archived).length}</a><a class="btn primary" href="#lab">＋　新建研究</a>`;
@@ -114,8 +128,8 @@
       <section class="panel">
         <div class="row segrow"><h2 class="headline">${sym(symbol)} / USDT <span class="chip">现货</span>${!m.current?pill('历史数据','warn'):''}</h2>
           <div class="segments" aria-label="图表周期">${[1,4,24].map(h=>action('time',h===24?'日线':h+'H',h===interval?'active':'',`data-hours="${h}" aria-pressed="${h===interval}"`)).join('')}</div></div>
-        ${last?`<div class="price-row"><div class="price">${num(m.close)}<small>USDT</small></div>${pill(pct(m.change,true)+'　24h',color(m.change))}</div>
-          <span class="muted">最近小时收盘价　/　${date(m.end)} UTC</span>
+        ${last?`<div class="price-row"><div class="price"><span id="marketPrice" data-symbol="${symbol}">${num(m.close)}</span><small>USDT</small></div><span id="marketChange" class="pill ${color(m.change)}">${pct(m.change,true)}　24h</span></div>
+          <span id="marketPriceInfo" class="muted">最近小时收盘价　/　${date(m.end)} UTC</span>
           ${chart(false)}
           <div class="row chartfoot"><span>${data.rows.length} 根已收盘 K 线　·　时间为开盘时点</span>
           <span class="mono">${date(first[0],10)} — ${date(last[0]+interval*hour,10)} UTC</span></div>`:
@@ -139,6 +153,8 @@
       return `<tr><td>${id}</td><td>${esc(x.source||x.error||'无')}</td><td>${date(x.start)}</td><td>${date(x.end)}</td>${ncell(num(x.count,0))}${ncell(r.price)}${ncell(r.size)}${ncell(num(r.min))}</tr>`;
     }))}<p class="sub">精度快照　${state.instruments.ts?date(state.instruments.ts)+' UTC':'本地假设值，仅可用于回测'}。行情缓存可用于离线研究，创建前向模拟须先同步到最新收盘。</p></section>`;
     if(last) plots.display(data.rows);
+    window.StudioDeck?.show({status:state,symbol,interval,rows:fullRows,api,select:selectMarket,quotes});
+    if($('#cockpit').hidden) quotes.watch(symbol);
   }
 
   const multi = k => ['balance','rotation'].includes(k);
@@ -852,6 +868,7 @@
   }
   async function refresh(quiet=false) {
     const gen=++generation, [name,id]=route(), nextKey=location.hash;
+    if(name!=='market') quotes.watch('');
     if(name!=='market' || nextKey==='#plain') window.StudioDeck?.hide();
     const previous=state, next=await api('status');
     if(gen!==generation) return;

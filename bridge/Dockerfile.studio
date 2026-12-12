@@ -8,7 +8,7 @@ COPY bridge/app/studio/ ./app/studio/
 COPY web/studio.html ./web/
 COPY web/css/astra.svg web/css/studio.css web/css/cockpit.css ./web/css/
 COPY web/vendor/three.min.js web/vendor/three.LICENSE.txt ./web/vendor/
-COPY web/js/studio.js web/js/studio-plots.js ./web/js/
+COPY web/js/studio.js web/js/studio-plots.js web/js/studio-quotes.js ./web/js/
 COPY web/js/util.js web/js/indicators.js web/js/tower.js web/js/halo.js web/js/lattice.js web/js/pulse.js web/js/graph.js ./web/js/
 COPY web/js/cockpit-model.js web/js/cockpit-canvas.js web/js/cockpit.js ./web/js/
 COPY web/fonts/ ./web/fonts/

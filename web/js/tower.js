@@ -224,6 +224,11 @@
     orderObjs.forEach((o) => { o.group.visible = vis.orders; });
   }
 
+  // A quote normally moves just the marker, without rebuilding all indicators.
+  tower.refreshQuote = s => {
+    const p=s.ticker.last;
+    if (state!==s || p<tLo || p>tHi) tower.update(s);
+  };
   /* ---------------------------------------------------------- data in -- */
   tower.update = function (s) {
     if (!ready || !s) return;
@@ -240,15 +245,15 @@
     const price = s.ticker ? s.ticker.last : null;
     if (!price || !s.candles || !s.candles.length) return;
 
-    // candles: copy and let the live price move the last one
+    // Studio candles have already closed. Live prices belong to a separate line.
     candles = s.candles.map((c) => c.slice());
     const last = candles[candles.length - 1];
-    last[4] = price; last[2] = Math.max(last[2], price); last[3] = Math.min(last[3], price);
-    ind = A.Ind.compute(candles, price);
+    if (!s.studio) { last[4] = price; last[2] = Math.max(last[2], price); last[3] = Math.min(last[3], price); }
+    ind = A.Ind.compute(candles, last[4]);
     const view = candles.slice(-N);
 
     // vertical frame: visible candles, indicators in view, S/R, nearby orders, position entry
-    let fLo = Infinity, fHi = -Infinity;
+    let fLo = price, fHi = price;
     view.forEach((c) => { fLo = Math.min(fLo, c[3]); fHi = Math.max(fHi, c[2]); });
     const off = candles.length - view.length;
     ['ma7', 'ma25', 'ma99'].forEach((k) => { if (!vis[k]) return; ind[k].slice(off).forEach((v) => { if (v) { fLo = Math.min(fLo, v); fHi = Math.max(fHi, v); } }); });
@@ -491,7 +496,7 @@
     priceLine.position.y = yP;
     priceCore.position.set(xOf(view.length - 1 + start), yP, 0.1);
     priceCore.material.opacity = 0.7 + 0.3 * Math.sin(t * 3);
-    const txt = A.fmtPx(price);
+    const txt = state.studio ? A.fmt(price) : A.fmtPx(price);
     if (txt !== priceTagText) {
       dropSprite(priceTag);
       priceTag = holoLabel(txt);

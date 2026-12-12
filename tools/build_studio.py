@@ -30,14 +30,15 @@ WHEELS={
     "idna-3.22-py3-none-any.whl": "31a31af1332d71003834bba75d6ace36b5c68932a27e803d745d3fb0e78988e4",
     "starlette-1.9.0-py3-none-any.whl": "fd3f159936e882d06c1108f84688f7cda2cf85fc6a592a50edbd175e882c2ddc",
     "typing_extensions-4.16.0-py3-none-any.whl": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8",
-    "uvicorn-0.56.0-py3-none-any.whl": "978b4f27e7959078085df9213cc290aa1e3eb03de47dbee9dc3522dbd861827d"
+    "uvicorn-0.56.0-py3-none-any.whl": "978b4f27e7959078085df9213cc290aa1e3eb03de47dbee9dc3522dbd861827d",
+    "websockets-16.0-py3-none-any.whl": "1637db62fad1dc833276dded54215f2c7fa46912301a24bd94d45d46a011ceec"
 }
 SOURCE=[
     "start-studio.bat","stop-studio.bat","install-studio.bat","tools/studio.py",
     "tools/studio_demo.py","tools/studio_validate.py","tools/studio_forward.py","tools/studio_load.py","tools/studio_soak.py",
     "tools/studio_verify_forward.py","tools/studio_matrix.py","tools/studio_accounting.py",
     "tools/studio_price_check.py",
-    "bridge/requirements-studio.txt","web/studio.html","web/js/studio.js","web/js/studio-plots.js",
+    "bridge/requirements-studio.txt","web/studio.html","web/js/studio.js","web/js/studio-plots.js","web/js/studio-quotes.js",
     "web/css/astra.svg","web/css/studio.css","web/fonts/InstrumentSerif-Regular.ttf",
     "web/css/cockpit.css","web/vendor/three.min.js","web/vendor/three.LICENSE.txt",
     *("web/js/"+s+".js" for s in ("util","indicators","halo","tower","lattice","pulse",
@@ -46,7 +47,7 @@ SOURCE=[
     *("bridge/app/"+s+".py" for s in ("__init__","config","llm","regime","security")),
     *("bridge/app/studio/"+s+".py" for s in ("__init__","advisory","api","backup","demo","engine",
                                              "depth","execution","instance","intrabar","ledger","market","matrix","metrics",
-                                             "replay","research","service","strategies")),
+                                             "quotes","replay","research","service","strategies")),
 ]
 DOCS=["docs/ARCHITECTURE_V2.md","docs/STUDIO.md","docs/VALIDATION_V2.md","docs/STUDIO_PROMPT.md",
       "docs/LIVE_CHECKLIST.md"]
@@ -146,11 +147,12 @@ def build(a):
         stamp=datetime.fromtimestamp(history["end"]/1000,timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         anchor=datetime.fromtimestamp(history["studyEnd"]/1000,timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         (root/"快速开始.txt").write_text(
-            "ASTRA 星枢 2.0.2  /  科幻驾驶舱  /  Windows x64\r\n\r\n"
+            "ASTRA 星枢 2.0.3  /  科幻驾驶舱  /  Windows x64\r\n\r\n"
             "请把整个压缩包解压到可写目录，再双击 start-studio.bat。\r\n"
             "浏览器会打开本机地址，默认端口 8090。如端口已占用，请查看启动窗口中的实际地址。\r\n"
             "退出请双击 stop-studio.bat。关闭浏览器不会停止服务。\r\n\r\n"
             "市场总览默认打开时间光环，可切换全息 K 线台或右上角的常规视图。\r\n"
+            "联网时现价每秒刷新，UTC 时间来自交易所。对齐账本时固定显示历史收盘价。\r\n"
             "支持拖动、点击后滚轮缩放、双击复位。1 分钟视图需要联网，仅展示公开行情。\r\n"
             "左下方选择回测或模拟账户。切换视图不会启动策略，撮合引擎保持 2.0.1。\r\n\r\n"
             f"内含 BTC、ETH、SOL 现货公开行情，截至 {stamp}。历史研究可离线使用。\r\n"
@@ -171,7 +173,7 @@ def build(a):
             if name.endswith((".log",".env",".pyc")) or "__pycache__" in name:
                 raise ValueError("不允许的发行内容 "+name)
             paths[name]=checksum(f)
-        manifest=dict(created=now_ms(),platform="Windows x64",ui="2.0.2",engine=ENGINE,runtime=PYTHON,wheels=WHEELS,history=history,files=paths)
+        manifest=dict(created=now_ms(),platform="Windows x64",ui="2.0.3",engine=ENGINE,runtime=PYTHON,wheels=WHEELS,history=history,files=paths)
         atomic(root/"manifest.json",manifest)
         release=Path(tmp)/"studio.zip"
         with ZipFile(release,"x",ZIP_DEFLATED,compresslevel=6) as z:

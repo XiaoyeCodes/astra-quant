@@ -1,5 +1,6 @@
 """Check Studio's dashboard with simulated data and time in a temporary directory."""
 import argparse
+from datetime import datetime, timezone
 from pathlib import Path
 import tempfile
 from unittest.mock import patch
@@ -204,6 +205,79 @@ def check_empty(browser):
             page.close()
 
 
+def check_quotes(browser,url,runtime):
+    """Advance a browser clock and a mock exchange independently of the historical book."""
+    page=browser.new_page(viewport={"width":1366,"height":900},reduced_motion="reduce")
+    q=page.locator
+    errors=[]
+    calls=[]
+    page.on("pageerror",lambda error:errors.append(error.stack))
+    base=now_ms()//1000*1000
+    tick=dict(status="ok",source="ws",ts=base,last=48019.35,change=.014)
+    def snapshot(symbol):
+        calls.append(symbol)
+        return dict(symbol=symbol,**tick)
+    def advance(ms):
+        page.clock.fast_forward(ms)
+    try:
+        page.clock.install(time=datetime.fromtimestamp(base/1000-60,timezone.utc))
+        page.clock.pause_at(datetime.fromtimestamp(base/1000,timezone.utc))
+        with patch.object(runtime.quotes,"snapshot",side_effect=snapshot):
+            page.goto(url+"/#market")
+            expect(q("#quoteState")).to_have_attribute("data-feed","ws")
+            expect(q("#lastPx")).to_have_text("48,019.35")
+            expect(q("#marketPrice")).to_have_text("48,019.35")
+            before=page.evaluate("JSON.stringify(ASTRA.state.candles)")
+            tick.update(ts=base+1000,last=48021.25)
+            advance(999)
+            assert len(calls)==1,calls
+            advance(1)
+            expect(q("#lastPx")).to_have_text("48,021.25")
+            assert len(calls)==2 and page.evaluate("ASTRA.state.ticker.last")==48021.25
+            assert page.evaluate("JSON.stringify(ASTRA.state.candles)")==before
+            # Same price and new time, then a delayed packet and an outage.
+            tick.update(ts=base+2000)
+            advance(1000)
+            expect(q("#quoteTime")).to_have_text(datetime.fromtimestamp(base/1000+2,timezone.utc).strftime("%H:%M:%S UTC"))
+            tick.update(ts=base,last=1)
+            with page.expect_response("**/quote?*"):
+                advance(1000)
+            expect(q("#lastPx")).to_have_text("48,021.25")
+            tick.clear()
+            tick.update(status="stale")
+            advance(4200)
+            expect(q("#quoteState")).to_have_attribute("data-feed","stale")
+            assert page.evaluate("!ASTRA.state.live && ASTRA.state.ticker.last===ASTRA.state.candles.at(-1)[4]")
+            tick.update(status="ok",source="rest",ts=base+8000,last=48023.60,change=-.003)
+            advance(1000)
+            expect(q("#quoteState")).to_have_attribute("data-feed","rest")
+            expect(q("#marketPrice")).to_have_text("48,023.60")
+            # Pinning an account suppresses the quote interval until the user returns.
+            q("#deckAlign").dispatch_event("click")
+            expect(q("#deckAlign")).to_have_attribute("aria-pressed","true")
+            expect(q("#quoteState")).to_have_text("账本收盘")
+            n=len(calls)
+            advance(5000)
+            assert len(calls)==n and page.evaluate("!ASTRA.state.live")
+            tick.update(source="ws",ts=base+13200,last=48024.65)
+            q("#deckAlign").dispatch_event("click")
+            expect(q("#lastPx")).to_have_text("48,024.65")
+            page.evaluate("""() => {
+              Object.defineProperty(document,'hidden',{configurable:true,value:true});
+              document.dispatchEvent(new Event('visibilitychange'));
+            }""")
+            n=len(calls)
+            advance(10000)
+            assert len(calls)==n
+            tick.update(ts=base+23200,last=48028.75)
+            page.evaluate("() => { delete document.hidden; document.dispatchEvent(new Event('visibilitychange')); }")
+            expect(q("#lastPx")).to_have_text("48,028.75")
+            assert not errors,errors
+            print("quotes clock, stale, fallback, ledger, visibility OK",flush=True)
+    finally:
+        page.close()
+
+
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("--channel",default="chrome")
@@ -225,6 +299,7 @@ def main():
             browser=pw.chromium.launch(channel=args.channel,headless=True,args=["--enable-unsafe-swiftshader"])
             try:
                 check_empty(browser)
+                check_quotes(browser,url,runtime)
                 for software in (False,True):
                     runtime._pulse_cache.clear()
                     check(browser,url,runtime,args,software)
