@@ -164,9 +164,21 @@ class Ledger:
     def __init__(self, path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True,exist_ok=True)
+        existing=self.path.exists()
+        if existing and self.path.stat().st_size<100:
+            raise IntegrityError("原账本为空或被截断，停止初始化。请核对原目录和备份")
+        if not existing and any(Path(str(self.path)+suffix).exists() for suffix in ("-wal","-shm","-journal")):
+            raise IntegrityError("缺少账本主文件但仍有恢复日志。保留原目录，先核对备份")
         with closing(self.connect()) as db:
-            if db.execute("PRAGMA user_version").fetchone()[0] not in (0,1):
+            version=db.execute("PRAGMA user_version").fetchone()[0]
+            if existing and version==0:
+                raise IntegrityError("已有数据库缺少工作台版本信息，请先核对备份")
+            if version not in (0,1):
                 raise IntegrityError("数据库版本不兼容，请先升级程序")
+            if existing:
+                tables={row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                if not {"runs","events","samples","journal","reports"}<=tables:
+                    raise IntegrityError("原账本缺少核心表，请使用已核验的备份恢复")
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA)
             db.execute("PRAGMA user_version=1")
@@ -333,7 +345,8 @@ class Ledger:
                 raise ValueError("报告不存在")
             try:
                 body = json.loads(row["body"])
-                if not isinstance(body,dict) or body.get("id")!=key or digest(body)!=row["checksum"]:
+                if (not isinstance(body,dict) or body.get("id")!=key or digest(body)!=row["checksum"]
+                        or body.get("title")!=row["title"]):
                     raise ValueError
             except (ValueError,TypeError,RecursionError) as exc:
                 raise IntegrityError("研究报告校验失败") from exc

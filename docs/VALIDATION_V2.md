@@ -113,6 +113,8 @@ A 盈利 2 段，亏损 4 段，收益中位数 -1.16%。B 盈利 1 段，亏损
 
 故障测试涵盖同一委托重复提交、部分成交、流动性不足、小额残仓、暂停与停止、冷却期间重启、价格缺口、行情写入中断、磁盘写满模拟、精度变更、快照损坏、流水修改、注入异常模型回复、外部模拟回执超时和取消竞态。异常输入不会被当成已经成功成交的证据。
 
+另用四个只写临时目录的子进程验证突然退出。分别在 SQLite 写完但尚未提交、已经提交但尚未返回、公开行情暂存完毕但尚未写标记、第一份行情替换成功时直接退出进程。重启后未提交批次可重试，已提交批次拒绝旧版本重复推进。行情要么保留整套旧文件，要么完成全部新文件的替换。四次均能重新获取进程锁。此实验不覆盖真实断电、磁盘硬件故障或网络文件系统。
+
 ### 固定输入的 SHA-256
 
 | 内容 | 散列值 |
@@ -143,6 +145,7 @@ A 盈利 2 段，亏损 4 段，收益中位数 -1.16%。B 盈利 1 段，亏损
 ```powershell
 python -B tools/studio_validate.py --first 2021-12-12T06:00Z --end 2026-12-12T06:00Z
 python -B tools/studio_load.py --end 1797055200000
+python -B tools/studio_soak.py --days 30 --end 1797055200000 --out artifacts/new-soak.json
 python -B -m unittest discover -s tests -q
 node --test tests/test_feed.cjs
 python -B tools/studio_browser.py --screens artifacts/browser

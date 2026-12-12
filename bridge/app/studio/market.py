@@ -277,9 +277,20 @@ class Market:
 
     def publish(self, series, info):
         """Publish one complete set. Do not expose a mix of old and new public inputs."""
-        if set(series)!=set(SYMBOLS) or set(info["rules"])!=set(SYMBOLS):
+        if (not isinstance(series,dict) or set(series)!=set(SYMBOLS) or not isinstance(info,dict)
+                or not isinstance(info.get("rules"),dict) or set(info["rules"])!=set(SYMBOLS)):
             raise DataError("行情或规则不完整")
-        snap={s+".json":series[s] for s in SYMBOLS}
+        if type(info.get("ts")) is not int or not 0<info["ts"]<=now_ms()+30000:
+            raise DataError("交易规则时间戳异常")
+        cutoff=boundary()
+        snap={}
+        for s in SYMBOLS:
+            bars=validate(series[s],cutoff)
+            if not bars or len(bars)!=len(series[s]):
+                raise DataError("不能发布空行情或尚未收盘的数据")
+            snap[s+".json"]=bars
+        if len({bars[-1].t for bars in snap.values()})!=1:
+            raise DataError("行情终点不一致，保留上一份完整数据")
         snap["instruments.json"]={"ts":info["ts"],"rules":{s:validate_rule(info["rules"][s]) for s in SYMBOLS}}
         with self._read_lock:
             self._recover()
@@ -393,7 +404,7 @@ class Market:
                     rows = before + old + after
                 if not rows or rows[-1].t + HOUR != end:
                     raise DataError(f"{sym} 未同步到最新收盘")
-                return sym, validate(rows, end), self.feed.rules(sym)
+                return sym, rows, self.feed.rules(sym)
 
             with ThreadPoolExecutor(max_workers=3) as pool:
                 updates = list(pool.map(update, SYMBOLS))

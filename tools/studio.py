@@ -185,16 +185,18 @@ def command(args):
     elif args.command in ("backup","verify"):
         if not (root/"studio"/"astra.sqlite3").is_file():
             raise ValueError("当前数据目录没有工作台账本")
-        service=Service(root)
         if args.command=="backup":
             with Lease(root):
+                service=Service(root)
                 target=args.out or (root/"studio"/"backups"/f"astra-{now_ms()}.zip")
                 backup.backup(service,target)
                 print("备份完成",target)
+        elif args.deep:
+            with Lease(root):
+                result=backup.verify_workspace(Service(root),deep=True)
+            print(json.dumps(result,ensure_ascii=False,indent=2))
         else:
-            backup.check_database(service.db.path)
-            checks=[service.verify(d["id"]) for d in service.db.runs()]
-            print(json.dumps({"ok":True,"runs":checks,"reports":len(service.db.reports())},ensure_ascii=False,indent=2))
+            print(json.dumps(backup.verify_workspace(Service(root)),ensure_ascii=False,indent=2))
 
 
 def main():
@@ -208,7 +210,8 @@ def main():
     a.add_argument("--manual",action="store_true",help="disable automatic feed refresh for forward simulations")
     sub.add_parser("status")
     sub.add_parser("stop")
-    sub.add_parser("verify")
+    a=sub.add_parser("verify")
+    a.add_argument("--deep",action="store_true",help="validate public inputs and rerun all studies and simulations")
     a=sub.add_parser("compare",help="replay the saved account with its manual actions")
     a.add_argument("id")
     a=sub.add_parser("sync")

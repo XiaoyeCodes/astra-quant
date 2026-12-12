@@ -96,6 +96,8 @@ $py = if (Test-Path .\runtime\python.exe) { '.\runtime\python.exe' } else { '.\.
 
 其他常用命令包括 `compare 账户编号` 和 `serve --manual`。后者关闭自动检查，手动同步仍会推进有效前向模拟。普通启动脚本根据同一目录的进程标识、端口和实例令牌识别当前服务。请勿用进程名批量结束 Python。
 
+普通 `verify` 检查 SQLite 结构、外键、账户流水、全部研究记录与曲线摘要，也会核验观察和演练记录。页面只展示最近 100 份研究，命令会检查全部记录。`verify --deep` 需要独占数据目录，额外检查公开行情，离线重做每份研究和每个账户的逐笔复跑。研究较多时会花费更长时间。若 `sealed` 为 false，表示历史文件缺少同步生成的校验清单，请留意来源并核对输入摘要。
+
 恢复时选择一个尚不存在的路径。脚本会校验文件清单、散列、SQLite 完整性、账户流水、研究曲线和行情格式。下面示例恢复最新的本机备份到一个新目录，以手动模式检查。
 
 ```powershell
@@ -103,7 +105,7 @@ $zip = Get-ChildItem .\data\studio\backups\astra-*.zip | Sort-Object LastWriteTi
 $dest = Join-Path $PWD ('restored-' + (Get-Date -Format yyyyMMdd-HHmmss))
 & $py -B tools/studio.py restore $zip.FullName --to $dest
 if ($LASTEXITCODE -ne 0) { throw '恢复未完成，请保留原数据并检查错误' }
-& $py -B tools/studio.py --data $dest verify
+& $py -B tools/studio.py --data $dest verify --deep
 if ($LASTEXITCODE -ne 0) { throw '恢复后校验未通过' }
 & $py -B tools/studio.py --data $dest serve --manual --auto-port --open
 ```

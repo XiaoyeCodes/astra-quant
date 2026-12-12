@@ -12,7 +12,7 @@ from .ledger import IntegrityError, Ledger
 from .demo import validate_journal
 from .advisory import verify as verify_advice
 from .depth import verify as verify_depth
-from .market import SYMBOLS, Market, encode, now_ms
+from .market import SYMBOLS, Market, digest, encode, now_ms
 
 
 def files():
@@ -20,20 +20,45 @@ def files():
 
 
 def check_database(path):
+    if not Path(path).is_file():
+        raise IntegrityError("账本缺失，停止校验")
     db=Ledger(path)
     with db.transaction() as conn:
         if conn.execute("PRAGMA integrity_check").fetchone()[0]!="ok":
             raise IntegrityError("备份数据库不完整")
-        reports=[r[0] for r in conn.execute("SELECT id FROM reports")]
+        if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
+            raise IntegrityError("账本存在失去关联的流水或研究数据")
+        reports=dict(conn.execute("SELECT id,scope FROM reports LEFT JOIN report_scope ON report=id ORDER BY id"))
     for d in db.runs():
         db.verify(d["id"])
     for key in reports:
         doc=db.report(key)
+        if reports[key]!=doc.get("comparisonGroup"):
+            raise IntegrityError("报告对比索引校验失败")
         if "samplesHash" in doc:
             db.full_curve(doc)
     validate_journal(db)
     verify_advice(db)
     verify_depth(db)
+    return list(reports)
+
+
+def verify_workspace(service, *, deep=False):
+    """With an exclusive lease, optionally rerun every study and account offline."""
+    ids=check_database(service.db.path)
+    accounts=service.db.runs()
+    result=dict(ok=True,reports=len(ids),runs=[service.verify(d["id"]) for d in accounts])
+    if deep:
+        market=service.market
+        market.instruments()
+        inputs={}
+        for sym in SYMBOLS:
+            series=market.read(sym)
+            inputs[sym]=dict(hours=len(series),digest=digest(series))
+        result.update(market=inputs,sealed=(market.folder/"checksums.json").is_file(),
+                      replay=[service.compare(d["id"]) for d in accounts],
+                      studies=[service.reproduce(key) for key in ids])
+    return result
 
 
 def backup(service, destination):

@@ -1,5 +1,7 @@
 """Cross-process persistence, all-or-nothing validation, and real-time mode boundaries."""
 import json
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 import sys
 import tempfile
@@ -29,6 +31,70 @@ class LedgerTests(unittest.TestCase):
         atomic(self.market.folder/"instruments.json",{"ts":now_ms(),"rules":DEFAULT_RULES})
         self.s=Service(self.root)
         self.key=self.s.create("replay",single(),key="sample")
+
+    def test_empty_or_unrelated_database_is_not_silently_initialized(self):
+        path=self.root/"damaged.db"
+        path.touch()
+        with self.assertRaisesRegex(IntegrityError,"截断"):
+            Ledger(path)
+        self.assertEqual(path.stat().st_size,0)
+        with closing(sqlite3.connect(path)) as con:
+            con.execute("CREATE TABLE other (id INT)")
+        raw=path.read_bytes()
+        with self.assertRaisesRegex(IntegrityError,"版本信息"):
+            Ledger(path)
+        self.assertEqual(raw,path.read_bytes())
+        with closing(sqlite3.connect(path)) as con:
+            con.execute("PRAGMA user_version=1")
+        with self.assertRaisesRegex(IntegrityError,"核心表"):
+            Ledger(path)
+
+    def test_orphan_log_is_kept_without_creating_new_database(self):
+        path=self.root/"missing.db"
+        journal=path.with_name("missing.db-wal")
+        journal.write_bytes(b"retain")
+        with self.assertRaisesRegex(IntegrityError,"主文件"):
+            Ledger(path)
+        self.assertFalse(path.exists())
+        self.assertEqual(journal.read_bytes(),b"retain")
+
+    def test_verification_rejects_orphaned_foreign_keys(self):
+        from app.studio.backup import check_database
+        with closing(sqlite3.connect(self.s.db.path)) as conn:
+            conn.execute("PRAGMA foreign_keys=OFF")
+            conn.execute("INSERT INTO samples VALUES('missing',123,'{}')")
+            conn.commit()
+        with self.assertRaisesRegex(IntegrityError,"失去关联"):
+            check_database(self.s.db.path)
+
+    def test_backup_rejects_inconsistent_research_index(self):
+        from app.studio.backup import backup
+        key=self.s.study(single())
+        with self.s.db.transaction(True) as conn:
+            conn.execute("UPDATE report_scope SET scope=? WHERE report=?",("wrong",key))
+        dest=self.root/"should-not-exist.zip"
+        with self.assertRaisesRegex(IntegrityError,"对比索引"):
+            backup(self.s,dest)
+        self.assertFalse(dest.exists())
+
+    def test_deep_verification_replays_all_then_detects_changed_inputs(self):
+        from app.studio.backup import verify_workspace
+        self.s.advance(self.key,9)
+        self.s.control(self.key,"archive")
+        self.s.study(single())
+        current=self.market.instruments()
+        self.market.publish(self.bars,current)
+        report=verify_workspace(self.s,deep=True)
+        self.assertTrue(report["sealed"])
+        self.assertEqual(report["replay"][0]["bars"],9)
+        self.assertEqual(report["studies"][0]["bars"],388)
+        self.assertEqual(report["market"][BTC]["hours"],400)
+        changed=list(self.bars[BTC])
+        changed[-1]=changed[-1]._replace(v=555.)
+        self.market.publish({**self.bars,BTC:changed},current)
+        self.assertTrue(verify_workspace(self.s)["ok"])
+        with self.assertRaisesRegex(ValueError,"行情已变化"):
+            verify_workspace(self.s,deep=True)
 
     def test_exact_recovery_and_replay(self):
         key=self.key
@@ -469,6 +535,21 @@ class LedgerTests(unittest.TestCase):
             self.market.publish({s:rows[1:] for s,rows in before.items()},self.market.instruments())
         self.assertEqual(Market(self.root).data(SYMBOLS),before)
         self.market.publish(before,self.market.instruments())
+        self.assertFalse(list(self.market.folder.glob("*.next")))
+
+    def test_publication_rejects_bad_inputs_before_staging(self):
+        current=self.market.instruments()
+        self.market.publish(self.bars,current)
+        original=(self.market.folder/"checksums.json").read_bytes()
+        future=self.bars[BTC][-1]._replace(t=boundary()+HOUR)
+        for broken in ([],self.bars[BTC][:-1],self.bars[BTC]+[future],
+                       self.bars[BTC]+self.bars[BTC][-1:],self.bars[BTC][1:10]+self.bars[BTC][11:]):
+            with self.assertRaises(ValueError):
+                self.market.publish({**self.bars,BTC:broken},current)
+        with self.assertRaises(ValueError):
+            self.market.publish(self.bars,dict(current,ts=now_ms()+HOUR))
+        self.assertEqual(original,(self.market.folder/"checksums.json").read_bytes())
+        self.assertEqual(self.bars,Market(self.root).data(SYMBOLS))
         self.assertFalse(list(self.market.folder.glob("*.next")))
 
     def test_sealed_history_backup_and_missing_file(self):

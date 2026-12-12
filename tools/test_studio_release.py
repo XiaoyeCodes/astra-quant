@@ -46,7 +46,9 @@ def check(archive,screen):
                 raise RuntimeError(proc.stdout+proc.stderr)
             print(proc.stdout.strip()[:250],flush=True)
         call([str(python),"-B","-c","import sys,uvicorn,starlette,app.studio.api;print(sys.version,uvicorn.__version__,starlette.__version__)"])
-        call([str(python),"-B","tools/studio.py","verify"],90)
+        for script in sorted((root/"tools").glob("studio*.py")):
+            call([str(python),"-B",str(script),"--help"])
+        call([str(python),"-B","tools/studio.py","verify","--deep"],240)
         cmd=[str(root/"start-studio.bat"),"--headless"]
         process=subprocess.Popen(cmd,env=env,cwd=root,stdin=subprocess.DEVNULL,
                                  stdout=subprocess.PIPE,stderr=subprocess.STDOUT,creationflags=flags)

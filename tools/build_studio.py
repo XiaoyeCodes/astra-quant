@@ -33,7 +33,7 @@ WHEELS={
 }
 SOURCE=[
     "start-studio.bat","stop-studio.bat","install-studio.bat","tools/studio.py",
-    "tools/studio_demo.py","tools/studio_validate.py","tools/studio_forward.py","tools/studio_load.py",
+    "tools/studio_demo.py","tools/studio_validate.py","tools/studio_forward.py","tools/studio_load.py","tools/studio_soak.py",
     "bridge/requirements-studio.txt","web/studio.html","web/js/studio.js","web/js/studio-plots.js",
     "web/css/astra.svg","web/css/studio.css","web/fonts/InstrumentSerif-Regular.ttf",
     "web/fonts/JetBrainsMono-wght.ttf","web/fonts/OFL-InstrumentSerif.txt","web/fonts/OFL-JetBrainsMono.txt",

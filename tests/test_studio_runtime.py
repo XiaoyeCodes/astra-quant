@@ -110,3 +110,7 @@ class RuntimeTests(unittest.TestCase):
         self.cmd("restore",str(archive),"--to",str(self.data/"recovered"))
         recovered=Service(self.data/"recovered")
         self.assertEqual(recovered.verify(key),prior)
+        proof=json.loads(self.cmd("--data",str(self.data/"recovered"),"verify","--deep"))
+        self.assertEqual(proof["replay"][0]["bars"],75)
+        self.assertEqual(proof["market"]["BTCUSDT"]["hours"],400)
+        self.assertFalse(proof["sealed"])
