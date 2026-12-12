@@ -88,8 +88,9 @@ WEEK=7*24*HOUR
 
 
 class Service:
-    def __init__(self,root,market=None):
+    def __init__(self,root,market=None,*,checkpoint=None):
         self.root=Path(root)
+        self.checkpoint=checkpoint
         self.market=market or Market(root)
         self.db=Ledger(self.root / "studio" / "astra.sqlite3")
         self.lock=threading.RLock()
@@ -179,13 +180,13 @@ class Service:
         # Both inputs and the simulated instrument rules are frozen for this entire experiment.
         rules=info["rules"]
         # The database key is distinct from the deterministic study order namespace.
-        r=simulate(c,data,rules,a,z)
+        r=simulate(c,data,rules,a,z,checkpoint=self.checkpoint)
         body=report(r,data,a,z)
         body.update(id=key,title=name,created=now_ms(),instrumentTime=info["ts"],events=r.events)
         if c["hours"]>1:
             body["hourlyHash"]=digest(align(hourly,1,body["start"],body["end"]))
         if stress:
-            body["evaluation"]=evaluation(c,data,rules,a,z)
+            body["evaluation"]=evaluation(c,data,rules,a,z,checkpoint=self.checkpoint)
         self.db.add_report(key,name,body,r.rows)
         return key
 
@@ -210,7 +211,7 @@ class Service:
             docs.append(self.db.report(other))
             comparable(*docs)
             self._study_input(docs[1],data)
-        return independent_windows(docs,data,a,z,days)
+        return independent_windows(docs,data,a,z,days,checkpoint=self.checkpoint)
 
     def _hourly(self,saved):
         c=saved["config"]
@@ -241,12 +242,13 @@ class Service:
         c,data,a,z=self._study_input(saved)
         if "hourlyHash" in saved:
             self._hourly(saved)
-        trial=simulate(c,data,saved["rules"],a,z)
+        trial=simulate(c,data,saved["rules"],a,z,checkpoint=self.checkpoint)
         rebuilt=report(trial,data,a,z)
         if "evaluation" in saved:
             if not isinstance(saved["evaluation"],dict):
                 raise IntegrityError("稳健性验证记录损坏")
-            rebuilt["evaluation"]=evaluation(c,data,saved["rules"],a,z,saved=saved["evaluation"])
+            rebuilt["evaluation"]=evaluation(c,data,saved["rules"],a,z,saved=saved["evaluation"],
+                                             checkpoint=self.checkpoint)
         # Older charts did not sample the benchmark or store exact drawdowns.
         # Check every original plot point against the rerun as well as all full samples.
         if "plotVersion" not in saved and "samplesHash" in saved:

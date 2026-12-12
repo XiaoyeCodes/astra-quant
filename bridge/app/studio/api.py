@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import secrets
 import sqlite3
+import threading
 import time
 
 from starlette.applications import Starlette
@@ -88,6 +89,7 @@ class Runtime:
         self.last_sync=None
         self.last_depth=None
         self.last_poll=None
+        self._paper_priority=threading.Lock()
         self.ai=os.getenv("ASTRA_ENABLE_AI")=="1" and llm.available()
         self.auto=os.getenv("ASTRA_AUTO_SYNC","1")=="1"
         self.started=now_ms()
@@ -97,7 +99,8 @@ class Runtime:
             return
         try:
             self.lease.acquire()
-            self.service=await asyncio.to_thread(Service,self.root,Market(self.root,PublicFeed(settings.bitget_proxy)))
+            self.service=await asyncio.to_thread(Service,self.root,Market(self.root,PublicFeed(settings.bitget_proxy)),
+                                                 checkpoint=self._yield_to_paper)
         except (InUse,OSError,sqlite3.Error,ValueError) as exc:
             self.lease.close()
             if not self.legacy:
@@ -121,9 +124,16 @@ class Runtime:
             await asyncio.gather(*list(self.tasks),return_exceptions=True)
         self.lease.close()
 
+    def _yield_to_paper(self):
+        # A study holds no market, account or database lock at this checkpoint.
+        # Wait for an active close batch, then resume on the same frozen tape.
+        with self._paper_priority:
+            pass
+
     def _tick(self):
         svc=self.service
-        changed=svc.tick()
+        with self._paper_priority:
+            changed=svc.tick()
         try:
             if depth.capture(svc,changed):
                 self.last_depth=now_ms()
@@ -319,7 +329,8 @@ class Runtime:
             if p=="matrix":
                 if set(b)!={"days","end","windows"}:
                     raise ValueError("跨周期对照仅接受天数、终点和分段数")
-                return self.queue("matrix",lambda:thread(matrix.sweep,svc.market,b["end"],b["days"],b["windows"]))
+                return self.queue("matrix",lambda:thread(matrix.sweep,svc.market,b["end"],b["days"],b["windows"],
+                                                          checkpoint=self._yield_to_paper))
             if p=="compare":
                 return self.queue("compare",lambda:thread(svc.compare,key))
             if p=="study":

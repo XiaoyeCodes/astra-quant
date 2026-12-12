@@ -25,7 +25,7 @@ def buy_hold(price, first, cfg):
     return price/(first*(1+cfg["slipBps"]/10000)*(1+cfg["feeBps"]/10000))-1
 
 
-def simulate(c, data, rules=None, start=None, end=None, name="study", stepped=False):
+def simulate(c, data, rules=None, start=None, end=None, name="study", stepped=False, *, checkpoint=None):
     """Use a fresh account per distinct run. End is exclusive. Keep pre-start history for indicators."""
     c = checked(c)
     bm = "BTCUSDT" if "BTCUSDT" in c["symbols"] else c["symbols"][0]
@@ -38,6 +38,8 @@ def simulate(c, data, rules=None, start=None, end=None, name="study", stepped=Fa
     first = sample[a].o
     rows, events = [], []
     for i in range(a,z):
+        if checkpoint and (i-a)%256==0:
+            checkpoint()
         if stepped:
             # Deliberately remove all future data, recreate the engine at irregular checkpoints.
             if i > a and (i-a)%37 == 0:
@@ -101,7 +103,7 @@ def contrast(ledger,left,right):
 WINDOW_DAYS=(7,14,30,90,180,365)
 
 
-def independent_windows(reports,data,begin,end,days):
+def independent_windows(reports,data,begin,end,days,*,checkpoint=None):
     """Reset cash, positions and risk on fixed, non-overlapping periods.
 
     The last window ends at the original report end. No position or parameter
@@ -126,7 +128,7 @@ def independent_windows(reports,data,begin,end,days):
         z=a+width
         row={"start":sample[a].t,"end":sample[z-1].t+step,"trials":[]}
         for doc in reports:
-            run=simulate(doc["config"],data,doc["rules"],a,z)
+            run=simulate(doc["config"],data,doc["rules"],a,z,checkpoint=checkpoint)
             metrics=run.metrics
             selected={k:metrics[k] for k in ("total","maxDD","fees","slippage","avgExposure",
                     "activeBars","bars","trades","sells","flatAt","afterFlat","smallSample","benchmark")}
@@ -182,7 +184,7 @@ def compact(m):
                                "sharpe","avgExposure","smallSample","activeBars","bars")}
 
 
-def evaluation(c, data, rules=None, start=None, end=None, *, saved=None):
+def evaluation(c, data, rules=None, start=None, end=None, *, saved=None, checkpoint=None):
     """Run robustness checks on a common calendar. No evaluation period selects a live setting."""
     c = checked(c)
     rules = rules or DEFAULT_RULES
@@ -218,7 +220,7 @@ def evaluation(c, data, rules=None, start=None, end=None, *, saved=None):
     split = a+width*3
 
     def trial(config, begin=a, finish=z):
-        return compact(simulate(config,data,rules,begin,finish).metrics)
+        return compact(simulate(config,data,rules,begin,finish,checkpoint=checkpoint).metrics)
 
     # Three rolling training windows of 2/5 each and the following disjoint test folds.
     folds = []
@@ -229,11 +231,11 @@ def evaluation(c, data, rules=None, start=None, end=None, *, saved=None):
         scale,best,train = max(scores,key=lambda row:(row[2]["total"]-row[2]["maxDD"],-abs(1-row[0])))
         folds.append(dict(trainStart=sample[l].t, testStart=sample[m].t, end=sample[r-1].t+HOUR*c["hours"],
                           scale=scale, train=train, test=trial(best,m,r)))
-    result = simulate(c,data,rules,a,z)
+    result = simulate(c,data,rules,a,z,checkpoint=checkpoint)
     stress = dict(c,feeBps=min(c["feeBps"]*2,200),slipBps=min(c["slipBps"]*2,500))
     # Compare identical events (including rejections), balances and timestamps against truncated history.
     prefix_end = min(z,a+max(256,min(n,2000)))
-    stepped = simulate(c,data,rules,a,prefix_end,stepped=True)
+    stepped = simulate(c,data,rules,a,prefix_end,stepped=True,checkpoint=checkpoint)
     # A close and the following open share timestamps. Compare the exact event prefix.
     parity = (result.events[:len(stepped.events)] == stepped.events and
               result.rows[:prefix_end-a] == stepped.rows and

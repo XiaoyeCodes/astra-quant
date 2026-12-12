@@ -24,7 +24,7 @@ def cases(hours):
         yield spec["id"],new_config(dict(hours=hours,books=[dict(spec,weight=80)]))
 
 
-def period(source,info,end=None,days=180,verbose=False):
+def period(source,info,end=None,days=180,verbose=False,*,checkpoint=None):
     if type(days) is not int or not 1<=days<=730 or (end is not None and (type(end) is not int or end%DAY)):
         raise ValueError("请选择 1–730 天及 UTC 零点的结束时间")
     last=end or ((source[SYMBOLS[0]][-1].t+HOUR)//DAY*DAY)
@@ -41,8 +41,8 @@ def period(source,info,end=None,days=180,verbose=False):
         bars=align(raw,h)
         a=(start-left)//(h*HOUR)
         for name,c in cases(h):
-            run=simulate(c,bars,info["rules"],a)
-            replay=simulate(c,bars,info["rules"],a,stepped=True)
+            run=simulate(c,bars,info["rules"],a,checkpoint=checkpoint)
+            replay=simulate(c,bars,info["rules"],a,stepped=True,checkpoint=checkpoint)
             if (run.rows!=replay.rows or run.events!=replay.events or
                     run.engine.state!=replay.engine.state):
                 raise ValueError(f"{name} {h}h 前缀回放不一致")
@@ -69,26 +69,28 @@ def period(source,info,end=None,days=180,verbose=False):
     return dict(body,checksum=digest(body))
 
 
-def sweep(market,end=None,days=180,windows=1,verbose=False):
+def sweep(market,end=None,days=180,windows=1,verbose=False,*,checkpoint=None):
     if type(windows) is not int or not 1<=windows<=10:
         raise ValueError("分段数量应在 1–10 之间")
     if type(days) is not int or not 1<=days<=730 or (
             end is not None and (type(end) is not int or end<=0 or end%DAY)):
         raise ValueError("请选择 1–730 天及 UTC 零点的结束时间")
+    if checkpoint:
+        checkpoint()
     source,info=market.snapshot(SYMBOLS)
     sample=source[SYMBOLS[0]]
     anchor=end or (sample[-1].t+HOUR)//DAY*DAY
     required=days*windows+max(warmup(c)-1 for _,c in cases(24))
     if anchor>sample[-1].t+HOUR or anchor-required*DAY<sample[0].t:
         raise ValueError(f"对照需覆盖终点之前至少 {required} 天的三币行情，含日线预热。请同步行情或缩短区间")
-    latest=period(source,info,end,days,verbose)
+    latest=period(source,info,end,days,verbose,checkpoint=checkpoint)
     if windows==1:
         return latest
     samples=[latest]
     for _ in range(windows-1):
         if verbose:
             print("window ending",samples[-1]["start"],flush=True)
-        samples.append(period(source,info,samples[-1]["start"],days))
+        samples.append(period(source,info,samples[-1]["start"],days,checkpoint=checkpoint))
     samples.reverse()
     summaries=[]
     for i,case in enumerate(latest["trials"]):

@@ -1,10 +1,12 @@
 """The HTTP surface never launches an exchange or reads secrets in these tests."""
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import io
 import json
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -79,6 +81,41 @@ class StudioHTTP(unittest.TestCase):
         self.assertEqual(json.loads(exported),result)
         self.assertEqual(service.db.report(key),snapshot)
         self.assertFalse(service.db.runs())
+
+    def test_research_waits_for_paper_commit_without_holding_storage_locks(self):
+        svc=self.rt.service
+        entered,waiting,release=(threading.Event() for _ in range(3))
+        def advancing():
+            entered.set()
+            if not release.wait(5):
+                raise RuntimeError("研究没有释放锁")
+            return []
+        original=svc.checkpoint
+        def checkpoint():
+            waiting.set()
+            original()
+        with (ThreadPoolExecutor(max_workers=2) as pool, patch.object(svc,"tick",advancing),
+              patch.object(svc,"checkpoint",checkpoint),patch("app.studio.depth.capture",return_value=False)):
+            tick=pool.submit(self.rt._tick)
+            try:
+                self.assertTrue(entered.wait(3))
+                study=pool.submit(svc.study,single())
+                self.assertTrue(waiting.wait(3))
+                self.assertFalse(study.done())
+                self.assertTrue(svc.market.snapshot([BTC])[0][BTC])
+                self.assertFalse(svc.db.reports())
+            finally:
+                release.set()
+            tick.result(5)
+            key=study.result(5)
+        self.assertTrue(svc.reproduce(key)["passed"])
+
+    def test_paper_error_releases_research_checkpoint(self):
+        with patch.object(self.rt.service,"tick",side_effect=OSError("disk")):
+            with self.assertRaises(OSError):
+                self.rt._tick()
+        self.assertFalse(self.rt._paper_priority.locked())
+        self.assertTrue(self.rt.service.study(single()))
 
     def test_matrix_returns_verified_data_but_cannot_start_or_change_books(self):
         service=self.rt.service
