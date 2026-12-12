@@ -176,6 +176,76 @@ class StudioHTTP(unittest.TestCase):
         self.assertEqual(self.c.post(self.url+"create",json={"value":"x"*35000}).status_code,400)
         self.assertEqual(self.c.get(self.url+"health").json()["live"],False)
 
+    def test_cockpit_assets_and_closed_history_cutoff(self):
+        page=self.c.get("/")
+        self.assertIn('id="cockpit"',page.text)
+        self.assertNotIn('/js/demo.js',page.text)
+        self.assertNotIn('/js/feed.js',page.text)
+        for name in ("vendor/three.min.js","css/cockpit.css","js/cockpit.js","js/cockpit-model.js",
+                     "js/cockpit-canvas.js","js/halo.js","js/tower.js","js/lattice.js","js/graph.js","js/pulse.js"):
+            self.assertIn(name,page.text)
+            self.assertEqual(self.c.get("/"+name).status_code,200,name)
+        for hours in (1,4,24):
+            step=hours*HOUR
+            end=(boundary()//step-3)*step
+            query=self.url+f"chart?symbol=BTCUSDT&hours={hours}&n=10&end="
+            rows=self.c.get(query+str(end)).json()["rows"]
+            self.assertEqual([b[0] for b in rows],list(range(end-10*step,end,step)))
+            for ts in (end+1,end-1000*step,boundary()+168*step):
+                self.assertEqual(self.c.get(query+str(ts)).status_code,400)
+
+    def test_cockpit_pulse_is_public_closed_cached_and_read_only(self):
+        path=self.url+"pulse?symbol="
+        svc=self.rt.service
+        snapshot=svc.market.path(BTC).read_bytes()
+        now=1_800_000_025_000
+        end=now//60_000*60_000
+        rows=[[end-i*60_000,99,101,98,100,0] for i in range(200)]
+        calls=[]
+        def read(name,**params):
+            calls.append(name)
+            if name=="candles":
+                self.assertEqual(params,dict(symbol=BTC,interval="1m",limit=200))
+                return rows
+            self.assertEqual(name,"orderbook")
+            self.assertEqual(params,dict(symbol=BTC,limit=20))
+            return dict(ts=str(now),a=[["101","1"]],b=[["99","2"]])
+        with patch.object(svc.market.feed,"get",side_effect=read), patch("app.studio.api.now_ms",return_value=now), \
+                patch("app.studio.depth.now_ms",return_value=now):
+            self.assertEqual(self.c.get(path+"UNKNOWN").status_code,400)
+            self.assertFalse(calls)
+            with ThreadPoolExecutor(max_workers=3) as group:
+                results=list(group.map(lambda _:self.c.get(path+BTC).json(),range(3)))
+            self.assertCountEqual(calls,["candles","orderbook"])
+            self.assertTrue(all(x==results[0] for x in results))
+            result=results[0]
+            self.assertEqual(result["book"]["status"],"ok")
+            self.assertEqual(result["book"]["bids"],[[99.,2.]])
+            self.assertEqual(len(result["rows"]),199)
+            self.assertEqual(result["rows"][-1][0],end-60_000)
+        self.assertEqual(svc.market.path(BTC).read_bytes(),snapshot)
+        self.assertEqual(svc.listing(),[])
+        self.assertEqual(self.rt.jobs,{})
+
+    def test_cockpit_bad_minutes_are_never_synthesized(self):
+        now=1_800_000_025_000
+        end=now//60_000*60_000
+        rows=[[end-i*60_000,99,101,98,100,0] for i in range(1,201)]
+        def read(name,**params):
+            if name=="orderbook":
+                return dict(ts=now-11_000,a=[[101,1]],b=[[99,2]])
+            if data is None:
+                raise TimeoutError
+            return data
+        with patch.object(self.rt.service.market.feed,"get",side_effect=read), \
+                patch("app.studio.api.now_ms",return_value=now), patch("app.studio.depth.now_ms",return_value=now):
+            for data in (rows[2:],rows[:50]+rows[51:],rows[:1]+rows[:-1],rows[:99],None):
+                self.rt._pulse_cache.clear()
+                result=self.c.get(self.url+"pulse?symbol="+BTC).json()
+                self.assertEqual(result["rows"],[])
+                self.assertEqual(result["book"]["status"],"stale")
+                self.assertNotIn("bids",result["book"])
+
     def test_account_flow(self):
         u=self.url
         status=self.c.get(u+"status").json()

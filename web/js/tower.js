@@ -6,6 +6,7 @@
 (function () {
   const A = window.ASTRA;
   const T = window.THREE;
+  if (!T) return;
   const N = 64;            // visible candles
   const W = 24;            // chart width (world units)
   const H = 11.2;          // chart height
@@ -166,6 +167,7 @@
     canvas.addEventListener('pointerup', end);
     canvas.addEventListener('pointercancel', end);
     canvas.addEventListener('wheel', (e) => {
+      if (A.deckWheel && !A.deckWheel(e)) return;
       e.preventDefault();
       orbit.tr = A.clamp(orbit.tr * (1 + Math.sign(e.deltaY) * 0.08), 16, 60);
       orbit.last = performance.now();
@@ -178,7 +180,7 @@
     if (!r.width || !r.height) return;
     renderer.setSize(r.width, r.height, false);
     camera.aspect = r.width / r.height;
-    camera.fov = r.width / r.height < 1.1 ? 52 : 36;
+    camera.fov = A.deckFov ? A.deckFov(r,'holo') : r.width / r.height < 1.1 ? 52 : 36;
     camera.updateProjectionMatrix();
   }
 
@@ -227,8 +229,11 @@
     if (!ready || !s) return;
     state = s;
     const sym = s.focus.symbol;
-    if (sym !== lastFocus) {
-      lastFocus = sym;
+    const focusKey = s.studio ? [sym,s.step,s.source,s.asOf].join('|') : sym;
+    if (focusKey !== lastFocus) {
+      lastFocus = focusKey;
+      if (s.studio) for(const b of beams) b.t=2;
+      timeKey = '';
       orderObjs.forEach((o) => disposeOrder(o)); orderObjs.clear();
       seenTrades = null; framed = false; lastCandleKey = '';
     }
@@ -424,8 +429,9 @@
   /* ---------------------------------------------------------- frame ---- */
   function loop() {
     requestAnimationFrame(loop);
+    if (!active || !visible || document.hidden || !state || !candles.length || !state.ticker) return;
+    if (state.studio && !A.deckVisible(canvas,performance.now(),A.reduceMotion&&performance.now()-orbit.last>1200?20:40)) return;
     const dt = Math.min(clock.getDelta(), 0.05);
-    if (!active || !visible || document.hidden || !state || !candles.length) return;
     const t = clock.elapsedTime, now = performance.now();
 
     // camera: gentle sway in front of the table when idle
@@ -516,12 +522,17 @@
     });
 
     // S/R bands follow the frame
+    const srLabels = [];
     srObjs.forEach((o) => {
       const y = yOf(o.l.price);
       o.group.position.y = y;
       const th2 = Math.max(0.12, yOf(o.l.hi) - yOf(o.l.lo) + 0.1);
       o.band.scale.y = th2;
       o.group.visible = vis.sr && y > -H / 2 - 0.2 && y < H / 2 + 0.2;
+      if (state.studio) {
+        o.label.visible = o.group.visible && canvas.clientWidth>600 && srLabels.every(v=>Math.abs(v-y)>.50);
+        if (o.label.visible) srLabels.push(y);
+      }
       o.dash.material.opacity = 0.45 + 0.25 * Math.sin(t * 2 + o.l.price);
     });
 
@@ -559,7 +570,9 @@
     if (tk !== timeKey) {
       timeObjs.forEach(dropSprite); timeObjs.length = 0;
       for (let i = 0; i < view.length; i += 16) {
-        const s = label(A.hhmmss(view[i][0]).slice(0, 5), A.C.ink3, 0.8);
+        const stamp = new Date(view[i][0]).toISOString();
+        const tick = state.studio ? (state.step === 60000 ? stamp.slice(11,16) : state.step >= 86400000 ? stamp.slice(5,10) : stamp.slice(8,13).replace('T','/')) : A.hhmmss(view[i][0]).slice(0, 5);
+        const s = label(tick, A.C.ink3, 0.8);
         s.center.set(0.5, 0.5);
         s.position.set(xOf(i + start), FLOOR + 0.05, 3.2);
         root.add(s); timeObjs.push(s);

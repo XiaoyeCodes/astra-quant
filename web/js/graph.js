@@ -135,6 +135,26 @@
       edges.push({ a: 's:' + sym, b: 'r:' + sym, rel: '结果', w: wOf(cap[sym]), live: octOk });
     });
     edges[0].live = bgOk && (demo || !!oct.ok);
+    install(s, want, edges);
+    A.$('graphMeta').textContent = `交易对 ${syms.length} · 挂单 ${s.orders.length} · 持仓 ${pos.length} · 成交 ${s.stats.tradeCount}`;
+  };
+
+  G.studio = function (s, model) {
+    if (G.s?.source !== s.source || G.s?.doc?.id !== s.doc?.id) {
+      G.packets = []; G.flashes = []; G.seenFills = null; G.sel = null;
+    }
+    G.s = s;
+    G.hover = null;
+    const select = A.$('deckNode');
+    select.replaceChildren(...Array.from(model.nodes.values(), n =>
+      new Option(n.type === 'result' ? n.data.symbol + ' · 结果' : n.title, n.id)));
+    select.onchange = () => { G.sel = select.value; renderInspector(); };
+    G.cv.style.height = s.legs.length > 3 ? '612px' : '402px';
+    install(s, model.nodes, model.edges);
+    A.$('graphMeta').textContent = `${s.legs.length} 个策略 · ${s.symbols.length} 个标的 · ${s.orders.length} 笔待撮合`;
+  };
+
+  function install(s, want, edges) {
 
     want.forEach((m, id) => {
       const old = G.nodes.get(id);
@@ -146,21 +166,20 @@
 
     // new fills → coloured packet down the chain + flash on the result pad
     const ids = s.trades.map((t) => t.id);
-    if (G.seenFills === null) G.seenFills = new Set(ids);
+    if (G.seenFills === null || s.studio && A.reduceMotion) G.seenFills = new Set(ids);
     else s.trades.forEach((t) => {
       if (G.seenFills.has(t.id)) return;
       G.seenFills.add(t.id);
       if (!G.nodes.has('s:' + t.symbol)) return;
       const col = t.side === 'buy' ? C.bull : C.bear;
-      const path = ['eng', 'st:' + (isSwap(t.symbol) ? 'swap' : 'spot'), 's:' + t.symbol, 'r:' + t.symbol];
+      const path = ['eng', 'st:' + (s.studio ? t.leg : isSwap(t.symbol) ? 'swap' : 'spot'), 's:' + t.symbol, 'r:' + t.symbol];
       for (let i = 0; i < path.length - 1; i++) G.packets.push({ a: path[i], b: path[i + 1], t: -i * 0.9, color: col, big: true });
       G.flashes.push({ id: 'r:' + t.symbol, t: -2.7, color: col, text: `成交 · ${t.side === 'buy' ? '买入' : '卖出'} ${A.fmtPx(t.price)}` });
     });
 
     if (!G.sel || !G.nodes.has(G.sel)) G.sel = G.nodes.has('s:' + s.focus.symbol) ? 's:' + s.focus.symbol : 'ex';
-    A.$('graphMeta').textContent = `交易对 ${syms.length} · 挂单 ${s.orders.length} · 持仓 ${pos.length} · 成交 ${s.stats.tradeCount}`;
     renderInspector();
-  };
+  }
 
   function neighbors(id) {
     const out = [];
@@ -185,7 +204,7 @@
 
   function loop(ts) {
     requestAnimationFrame(loop);
-    if (!G.cv || document.hidden || !G.s) return;
+    if (!G.cv || document.hidden || !G.s || G.s.studio && !A.deckVisible(G.cv,ts)) return;
     if (!G.cv.getClientRects().length) return; // hidden (simple home): nothing to draw, no zero-size canvas
     if (G.radial) { const rn = G.nodes.get(G.radial.id); if (rn) drawRadial(rn, neighbors(rn.id)); }
     const { ctx, w, h } = A.prep(G.cv);
@@ -202,7 +221,10 @@
     const oy = h * 0.62;
     // 0° eye-level front view: the table stands upright — table depth (z) becomes height on screen
     const ROW = 0.85, f0 = focal / dist;
-    const P = (x, y, z) => ({ x: w / 2 + G.fitX + x * f0, y: h / 2 + G.fitY - (y - z * ROW) * f0, z: dist, f: f0 });
+    // Give every strategy its own lane even on narrower screens.
+    const lane = G.s.studio ? (G.s.legs.length > 3 ? 78 : 56) : ROW*f0;
+    const deckY = G.s.studio ? 22 : G.fitY;
+    const P = (x, y, z) => ({ x: w / 2 + G.fitX + x * f0, y: h / 2 + deckY - y * f0 + z * lane, z: dist, f: f0 });
     const line = (a, b, col, al, lw) => { const p = P(...a), q = P(...b); ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y); ctx.strokeStyle = A.alpha(col, al); ctx.lineWidth = lw || 1; ctx.stroke(); };
     const poly = (pts, fill, stroke, lw) => { ctx.beginPath(); pts.forEach((v, i) => { const p = P(...v); i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y); }); ctx.closePath(); if (fill) { ctx.fillStyle = fill; ctx.fill(); } if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lw || 1; ctx.stroke(); } };
     const glow = (x, y, z, r, col, al) => { const p = P(x, y, z), R = r * p.f; if (R < 1) return; const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, R); g.addColorStop(0, A.alpha(col, al)); g.addColorStop(1, A.alpha(col, 0)); ctx.fillStyle = g; ctx.fillRect(p.x - R, p.y - R, R * 2, R * 2); };
@@ -212,7 +234,7 @@
     const TW = 6.1, TD = 3.0;
     // station captions on the front edge
     ctx.font = `10px ${C.mono}`; ctx.textAlign = 'center';
-    SX.forEach((x, i) => { const p = P(x, 0, TD - 0.25); ctx.fillStyle = A.alpha(C.ink, 0.42); ctx.fillText(`0${i + 1} ${STATIONS[i]}`, p.x, p.y); });
+    SX.forEach((x, i) => { const p = P(x, 0, TD - 0.25); ctx.fillStyle = A.alpha(C.ink, 0.55); ctx.fillText(`0${i + 1} ${STATIONS[i]}`, p.x, G.s.studio ? h-12 : p.y); });
 
     G.nodes.forEach((n) => { const p = P(n.x, 0, n.z); n.sx = p.x; n.sy = p.y; n.sr = 0.48 * p.f; n.depth = p.z; });
     const focusId = G.hover ? G.hover.id : G.sel;
@@ -282,7 +304,7 @@
     sorted.forEach((n) => {
       const col = TYPES[n.type].color;
       const dim = 1;
-      const p = P(n.x, 0.78, n.z);
+      const p = P(n.x, G.s.studio ? 0.61 : 0.78, n.z);
       ctx.font = `12px ${C.ui || 'sans-serif'}`;
       let cw = ctx.measureText(n.title).width;
       ctx.font = `10px ${C.mono}`;
@@ -302,7 +324,7 @@
       ctx.globalAlpha = 1;
     });
     // auto-frame: keep the whole table (pads + cards) centred and inside the canvas
-    if (isFinite(bx0)) {
+    if (isFinite(bx0) && !G.s.studio) {
       const cs = [[-TW, 0, -TD], [TW, 0, -TD], [TW, 0, TD], [-TW, 0, TD]].map((v) => P(...v).x);
       const t0 = Math.min(...cs), t1 = Math.max(...cs);
       G.fitX += (w / 2 - (t0 + t1) / 2) * 0.12;
@@ -398,12 +420,13 @@
   function renderInspector() {
     const n = G.nodes.get(G.sel);
     if (!n) return;
+    if (G.s.studio) A.$('deckNode').value = n.id;
     A.$('inspTitle').textContent = n.type === 'result' ? n.data.symbol + ' · 结果' : n.title;
     A.$('inspType').innerHTML = `<span class="tag" style="color:${TYPES[n.type].color};border-color:${A.alpha(TYPES[n.type].color, 0.45)}">${TYPES[n.type].name}</span>` +
       (n.data.kind === 'symbol' && G.s.focus.symbol !== n.data.symbol ? `<button class="tag" type="button" id="inspFocus" style="cursor:pointer;background:none">设为关注</button>` : '');
     const btn = A.$('inspFocus');
     if (btn) btn.onclick = () => A.feed.setFocus(n.data.symbol);
-    A.$('inspKv').innerHTML = rowsFor(n).map(([k, v]) => `<dt>${A.esc(k)}</dt><dd>${typeof v === 'number' ? v : v}</dd>`).join('');
+    A.$('inspKv').innerHTML = (G.s.studio ? n.data.rows : rowsFor(n)).map(([k, v]) => `<dt>${A.esc(k)}</dt><dd>${G.s.studio ? A.esc(v) : v}</dd>`).join('');
     const nb = neighbors(n.id);
     A.$('inspN').innerHTML = nb.slice(0, 30).map((x) => {
       const m = G.nodes.get(x.id);

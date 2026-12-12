@@ -7,6 +7,7 @@
 (function () {
   const A = window.ASTRA;
   const T = window.THREE;
+  if (!T) return;
   const N = 72, GAP = 6, R = 9, H = 11;
   const KEEP = 36;  // candles shown in follow mode
   const FLOOR = -H / 2 - 1.3;
@@ -138,6 +139,15 @@
     const disc = new T.Mesh(new T.CircleGeometry(15, 96), new T.MeshBasicMaterial({ color: 0x0b0e14, transparent: true, opacity: 0.6, depthWrite: false, side: T.DoubleSide }));
     disc.rotation.x = -Math.PI / 2; disc.position.y = FLOOR - 0.01; root.add(disc);
     const outer = ring(16.8, COL.bull, 0.18, true); outer.position.y = FLOOR; outer.name = 'outer'; root.add(outer);
+    if (A.deckFov) {
+      // Instrument bezel, independent of price levels and simulated orders.
+      for (const y of [-H/2,H/2]) {
+        const rim=ring(R+1.92, COL.bull, .19);
+        const marks=ring(R+1.68, COL.bull, .12, true);
+        rim.position.y=marks.position.y=y;
+        root.add(rim,marks);
+      }
+    }
     root.add(new T.Line(new T.BufferGeometry().setFromPoints([new T.Vector3(0, FLOOR, 0), new T.Vector3(0, H / 2 + 2.6, 0)]), new T.LineBasicMaterial({ color: COL.ink, transparent: true, opacity: 0.12 })));
 
     // candle pool, each box turned to face outwards
@@ -181,6 +191,7 @@
     canvas.addEventListener('pointerup', end);
     canvas.addEventListener('pointercancel', end);
     canvas.addEventListener('wheel', (e) => {
+      if (A.deckWheel && !A.deckWheel(e)) return;
       e.preventDefault();
       const k = 1 + Math.sign(e.deltaY) * 0.08;
       if (A.camMode === 'follow') follow.tr = A.clamp(follow.tr * k, 14, 50);
@@ -189,7 +200,7 @@
     }, { passive: false });
     canvas.addEventListener('dblclick', () => {
       if (A.camMode === 'follow') { follow.toff = 0; follow.tph = FOLLOW_PH; follow.tr = FOLLOW_R; }
-      else { orbit.tph = 1.15; orbit.tr = 30; }
+      else { orbit.tph = 1.15; orbit.tr = 30; orbit.tth = 0.6; }
     });
   }
 
@@ -220,7 +231,7 @@
     if (!r.width || !r.height) return;
     renderer.setSize(r.width, r.height, false);
     camera.aspect = r.width / r.height;
-    camera.fov = r.width / r.height < 1.1 ? 54 : 40;
+    camera.fov = A.deckFov ? A.deckFov(r,'halo') : r.width / r.height < 1.1 ? 54 : 40;
     camera.updateProjectionMatrix();
   }
 
@@ -264,8 +275,10 @@
     if (!ready || !s) return;
     state = s;
     const sym = s.focus.symbol;
-    if (sym !== lastFocus) {
-      lastFocus = sym;
+    const focusKey = s.studio ? [sym,s.step,s.source,s.asOf].join('|') : sym;
+    if (focusKey !== lastFocus) {
+      lastFocus = focusKey;
+      if (s.studio) for(const f of fx) f.t=1.4;
       orderObjs.forEach((o) => { root.remove(o.group); disposeTree(o.group); }); orderObjs.clear();
       seenTrades = null; framed = false; lastKey = '';
     }
@@ -430,8 +443,9 @@
   /* ---------------------------------------------------------- frame ---- */
   function loop() {
     requestAnimationFrame(loop);
+    if (!active || !visible || document.hidden || !state || !candles.length || !state.ticker) return;
+    if (state.studio && !A.deckVisible(canvas,performance.now(),A.reduceMotion&&performance.now()-orbit.last>1200?20:40)) return;
     const dt = Math.min(clock.getDelta(), 0.05);
-    if (!active || !visible || document.hidden || !state || !candles.length) return;
     const t = clock.elapsedTime, now = performance.now();
 
     const pLo = lo, pHi = hi;
@@ -540,11 +554,16 @@
     });
 
     // S/R rings
+    const srLabels = [];
     srObjs.forEach((o) => {
       const y = yOf(o.l.price);
       o.group.position.y = y;
       o.group.visible = y > -H / 2 - 0.5 && y < H / 2 + 0.5;
       const p = anchorR(0, R + 1.5); o.lab.position.set(p.x, 0, p.z); fit(o.lab, LK); o.lab.material.opacity = 0.92 * hudFade(o.lab);
+      if (state.studio) {
+        o.lab.visible = o.group.visible && canvas.clientWidth>600 && srLabels.every(v=>Math.abs(v-y)>.49);
+        if (o.lab.visible) srLabels.push(y);
+      }
       o.ring.material.opacity = 0.5 + 0.25 * Math.sin(t * 2 + o.l.price);
     });
 

@@ -88,7 +88,9 @@ def atomic(path: Path, value):
             tmp.unlink(missing_ok=True)
 
 
-def validate(rows, end):
+def validate(rows, end, *, step=HOUR):
+    if step not in (HOUR, 60_000):
+        raise DataError("未知行情间隔")
     if not isinstance(rows,(list,tuple)):
         raise DataError("K 线应为数组")
     bars = []
@@ -97,19 +99,20 @@ def validate(rows, end):
             if not isinstance(row, (list, tuple)) or len(row) < 6 or any(isinstance(x, bool) for x in row[:6]):
                 raise DataError("字段不足")
             b = Bar(int(row[0]), *(float(v) for v in row[1:6]))
-            if b.t != float(row[0]) or b.t % HOUR or b.t < 0:
+            if b.t != float(row[0]) or b.t % step or b.t < 0:
                 raise DataError("时标无效")
         except (TypeError, OverflowError, ValueError) as exc:
             raise DataError("K 线格式无效") from exc
         if not (all(math.isfinite(x) for x in b[1:]) and 1e-10 <= b.l <= min(b.o, b.c)
                 and max(b.o, b.c) <= b.h < 1e15 and 0 <= b.v < 1e18):
             raise DataError(f"{b.t} 行情数值无效")
-        if b.t + HOUR <= end:
+        if b.t + step <= end:
             bars.append(b)
     bars.sort()
     for x, y in zip(bars, bars[1:]):
-        if y.t != x.t + HOUR:
-            raise DataError(f"小时数据重复或缺失，位置 {x.t} → {y.t}")
+        if y.t != x.t + step:
+            unit = "小时" if step==HOUR else "分钟"
+            raise DataError(f"{unit}数据重复或缺失，位置 {x.t} → {y.t}")
     return bars
 
 
@@ -165,14 +168,15 @@ class PublicFeed:
         url = self.base + endpoint + "?" + urllib.parse.urlencode(dict(category="SPOT", **params))
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({"https": self.proxy}) if self.proxy
                                              else urllib.request.ProxyHandler())
-        attempts=1 if depth else 4
+        display_only = depth or (endpoint=="candles" and params.get("interval")=="1m")
+        attempts=1 if display_only else 4
         for n in range(attempts):
             with self._rate:
                 time.sleep(max(0, self._last_call + 0.12 - time.monotonic()))
                 PublicFeed._last_call = time.monotonic()
             try:
                 req = urllib.request.Request(url, headers={"User-Agent": "ASTRA/2.0"})
-                with opener.open(req, timeout=4 if depth else 9) as response:
+                with opener.open(req, timeout=4 if display_only else 9) as response:
                     payload = json.loads(response.read(2_000_000))
                 if not isinstance(payload,dict):
                     raise DataError("交易所返回格式不正确")

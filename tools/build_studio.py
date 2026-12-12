@@ -39,6 +39,9 @@ SOURCE=[
     "tools/studio_price_check.py",
     "bridge/requirements-studio.txt","web/studio.html","web/js/studio.js","web/js/studio-plots.js",
     "web/css/astra.svg","web/css/studio.css","web/fonts/InstrumentSerif-Regular.ttf",
+    "web/css/cockpit.css","web/vendor/three.min.js","web/vendor/three.LICENSE.txt",
+    *("web/js/"+s+".js" for s in ("util","indicators","halo","tower","lattice","pulse",
+                                  "graph","cockpit-model","cockpit-canvas","cockpit")),
     "web/fonts/JetBrainsMono-wght.ttf","web/fonts/OFL-InstrumentSerif.txt","web/fonts/OFL-JetBrainsMono.txt",
     *("bridge/app/"+s+".py" for s in ("__init__","config","llm","regime","security")),
     *("bridge/app/studio/"+s+".py" for s in ("__init__","advisory","api","backup","demo","engine",
@@ -143,10 +146,13 @@ def build(a):
         stamp=datetime.fromtimestamp(history["end"]/1000,timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         anchor=datetime.fromtimestamp(history["studyEnd"]/1000,timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         (root/"快速开始.txt").write_text(
-            "ASTRA 星枢 2.0.1  /  本地量化工作台  /  Windows x64\r\n\r\n"
+            "ASTRA 星枢 2.0.2  /  科幻驾驶舱  /  Windows x64\r\n\r\n"
             "请把整个压缩包解压到可写目录，再双击 start-studio.bat。\r\n"
             "浏览器会打开本机地址，默认端口 8090。如端口已占用，请查看启动窗口中的实际地址。\r\n"
             "退出请双击 stop-studio.bat。关闭浏览器不会停止服务。\r\n\r\n"
+            "市场总览默认打开时间光环，可切换全息 K 线台或右上角的常规视图。\r\n"
+            "支持拖动、点击后滚轮缩放、双击复位。1 分钟视图需要联网，仅展示公开行情。\r\n"
+            "左下方选择回测或模拟账户。切换视图不会启动策略，撮合引擎保持 2.0.1。\r\n\r\n"
             f"内含 BTC、ETH、SOL 现货公开行情，截至 {stamp}。历史研究可离线使用。\r\n"
             f"研究页有固定至 {anchor} 的示例报告。历史回放可逐步查看成交与退出。\r\n"
             "前向模拟需先同步行情。默认组合五年测试亏损且早期停机，详情见 docs/VALIDATION_V2.md。\r\n"
@@ -165,7 +171,7 @@ def build(a):
             if name.endswith((".log",".env",".pyc")) or "__pycache__" in name:
                 raise ValueError("不允许的发行内容 "+name)
             paths[name]=checksum(f)
-        manifest=dict(created=now_ms(),platform="Windows x64",engine=ENGINE,runtime=PYTHON,wheels=WHEELS,history=history,files=paths)
+        manifest=dict(created=now_ms(),platform="Windows x64",ui="2.0.2",engine=ENGINE,runtime=PYTHON,wheels=WHEELS,history=history,files=paths)
         atomic(root/"manifest.json",manifest)
         release=Path(tmp)/"studio.zip"
         with ZipFile(release,"x",ZIP_DEFLATED,compresslevel=6) as z:

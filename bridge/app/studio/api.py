@@ -28,7 +28,7 @@ from . import advisory, backup, demo, research, depth, matrix
 from .engine import ENGINE, SUPPORTED_ENGINES
 from .instance import Lease, InUse
 from .ledger import Conflict, IntegrityError
-from .market import DataError, HOUR, Market, PublicFeed, SYMBOLS, DEFAULT_RULES, encode, now_ms
+from .market import DataError, HOUR, Market, PublicFeed, SYMBOLS, DEFAULT_RULES, encode, now_ms, validate
 from .service import PLAN_FORMAT, Service, active, read_plan, study_plan
 from .strategies import CATALOG, default_config
 
@@ -90,6 +90,9 @@ class Runtime:
         self.last_depth=None
         self.last_poll=None
         self._paper_priority=threading.Lock()
+        # Read-only display data lives outside the persisted market and paper ledger.
+        self._pulse_cache={}
+        self._pulse_locks={symbol:asyncio.Lock() for symbol in SYMBOLS}
         self.ai=os.getenv("ASTRA_ENABLE_AI")=="1" and llm.available()
         self.auto=os.getenv("ASTRA_AUTO_SYNC","1")=="1"
         self.started=now_ms()
@@ -233,11 +236,40 @@ class Runtime:
         t.add_done_callback(self.tasks.discard)
         return {"job":key}
 
-    def chart(self,sym,hours,count):
+    def chart(self,sym,hours,count,end=None):
         if sym not in SYMBOLS or hours not in (1,4,24) or not 10<=count<=1000:
             raise ValueError("行情参数不正确")
-        data=self.service.market.data([sym],hours)[sym]
+        if end is not None and (end<=0 or end%(hours*HOUR)):
+            raise ValueError("图表截止时刻必须是该周期的 UTC 收盘时刻")
+        data=self.service.market.data([sym],hours,end=end)[sym]
+        if end is not None and data[-1].t+hours*HOUR!=end:
+            raise ValueError("本地没有对应时刻的行情")
         return dict(symbol=sym,hours=hours,rows=data[-count:])
+
+    async def pulse(self, symbol):
+        """Optional 1m screen, bounded to the same three public spot markets."""
+        if symbol not in SYMBOLS:
+            raise ValueError("仅支持已开放的现货标的")
+        async with self._pulse_locks[symbol]:
+            seen, result = self._pulse_cache.get(symbol, (0, None))
+            if result and time.monotonic() - seen < 8:
+                return result
+            feed = self.service.market.feed
+            def minutes():
+                try:
+                    rows = feed.get("candles", symbol=symbol, interval="1m", limit=200)
+                    now = now_ms()
+                    bars = validate(rows, now - 2000, step=60_000)
+                    if 100 <= len(bars) <= 200 and now - bars[-1].t < 130_000:
+                        return bars
+                except (ValueError, OSError):
+                    pass
+                return []
+            rows, book = await asyncio.gather(asyncio.to_thread(minutes),
+                                              asyncio.to_thread(depth.observe, feed, symbol))
+            result = dict(symbol=symbol, rows=rows, book=book, observed=now_ms())
+            self._pulse_cache[symbol] = (time.monotonic(), result)
+            return result
 
     def _backup(self):
         path=self.root/"studio"/"backups"/f"astra-{now_ms()}.zip"
@@ -259,7 +291,10 @@ class Runtime:
                 result["jobs"]=[{k:v for k,v in j.items() if k!="value"} for j in list(self.jobs.values())[-10:]]
                 return result
             if p=="chart":
-                return await thread(self.chart,args.get("symbol"),int(args.get("hours","1")),int(args.get("n","180")))
+                return await thread(self.chart,args.get("symbol"),int(args.get("hours","1")),int(args.get("n","180")),
+                                    int(args["end"]) if "end" in args else None)
+            if p=="pulse":
+                return await self.pulse(args.get("symbol"))
             if p=="job" and key in self.jobs:
                 job=self.jobs[key]
                 if args.get("view")=="file" and job["kind"] in ("windows","intrabar","matrix") and job["state"]=="done":
@@ -407,7 +442,7 @@ def create_app(root=None):
 
     routes=endpoints(runtime)
     routes.append(Route("/",routes[-1].endpoint))
-    for folder in ("css","js","fonts"):
+    for folder in ("css","js","fonts","vendor"):
         routes.append(Mount("/"+folder,app=StaticFiles(directory=Path(settings.web_dir)/folder),name=folder))
     app=Starlette(lifespan=lifespan,routes=routes,middleware=[
         Middleware(LocalOnlyGuard,allowed_hosts={"localhost","127.0.0.1","::1"})])

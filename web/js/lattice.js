@@ -16,8 +16,12 @@
 
   L.update = function (s) {
     const closed = s.closed || [];
-    if (L.seen === null || L.focusKey !== s.source) {
+    L.studio = !!s.studio;
+    if (L.seen === null || L.focusKey !== s.source || (s.studio &&
+        (L.owner !== s.doc?.id || A.reduceMotion || L.closed?.length && L.closed[0].id !== closed[0]?.id))) {
       L.focusKey = s.source;
+      L.owner = s.doc?.id;
+      L.session = { n: 0, wins: 0, pnl: 0 };
       L.seen = new Set(closed.map((c) => c.id));
       L.landed = new Array(NB).fill(0);
       L.balls = []; L.queue = [];
@@ -39,6 +43,7 @@
     }
     // cumulative win-rate series for the convergence inset
     let w = 0;
+    L.lossCount = closed.filter(c=>c.pnlPct<0).length;
     L.winSeries = closed.map((c, i) => { if (c.pnl > 0) w++; return w / (i + 1); });
     L.closed = closed;
     renderStats(s);
@@ -50,11 +55,12 @@
     const avg = (arr) => (arr.length ? arr.reduce((a, c) => a + c.pnl, 0) / arr.length : null);
     const total = closed.reduce((a, c) => a + c.pnl, 0);
     A.$('latTitleCount').textContent = closed.length;
-    A.$('latBalls').textContent = L.session.n;
-    A.$('latWin').textContent = L.session.n ? Math.round((L.session.wins / L.session.n) * 100) + '%' : '—';
+    if (!s.studio) A.$('latBalls').textContent = L.session.n;
+    const count = s.studio ? closed.length : L.session.n;
+    A.$('latWin').textContent = count ? Math.round((s.studio ? wins.length : L.session.wins) / count * 100) + '%' : '—';
     const ev = closed.length ? total / closed.length : null;
     setSigned('latEv', ev);
-    setSigned('latSession', L.session.n ? L.session.pnl : null);
+    if (!s.studio) setSigned('latSession', L.session.n ? L.session.pnl : null);
     A.$('latAll').textContent = closed.length;
     setSigned('latAvgWin', avg(wins));
     setSigned('latAvgLoss', avg(losses));
@@ -90,7 +96,7 @@
 
   L.loop = function (ts) {
     requestAnimationFrame(L.loop);
-    if (!L.cv || document.hidden) return;
+    if (!L.cv || document.hidden || L.studio && !A.deckVisible(L.cv,ts)) return;
     const { ctx, w, h } = A.prep(L.cv);
     const g = geometry(w, h);
     const dt = L.lastTs ? Math.min(0.05, (ts - L.lastTs) / 1000) : 0.016;
@@ -100,8 +106,8 @@
 
     ctx.clearRect(0, 0, w, h);
     const C = A.C;
-    const totalLanded = L.landed.reduce((a, b) => a + b, 0);
-    const lossShare = totalLanded ? L.landed.slice(0, 5).reduce((a, b) => a + b, 0) / totalLanded : 0;
+    const totalLanded = L.studio ? L.closed.length : L.landed.reduce((a, b) => a + b, 0);
+    const lossShare = totalLanded ? (L.studio ? L.lossCount : L.landed.slice(0, 5).reduce((a, b) => a + b, 0)) / totalLanded : 0;
 
     // background zones
     const xBE = g.left + 5 * g.binW;
@@ -116,7 +122,7 @@
     ctx.fillText(`亏损 · ${Math.round(lossShare * 100)}%`, g.left + 8, 54);
     ctx.fillStyle = A.alpha(C.bull, 0.9);
     ctx.textAlign = 'right';
-    ctx.fillText(`盈利 · ${totalLanded ? Math.round((1 - lossShare) * 100) : 0}%`, g.right - 8, 54);
+    ctx.fillText(`${L.studio?'非亏损':'盈利'} · ${totalLanded ? Math.round((1 - lossShare) * 100) : 0}%`, g.right - 8, 54);
 
     // breakeven
     ctx.strokeStyle = A.alpha(C.ink, 0.55); ctx.setLineDash([3, 4]); ctx.lineWidth = 1;

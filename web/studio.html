@@ -7,6 +7,7 @@
 <title>ASTRA 星枢 · 量化工作台</title>
 <link rel="icon" type="image/svg+xml" href="css/astra.svg">
 <link rel="stylesheet" href="css/studio.css">
+<link rel="stylesheet" href="css/cockpit.css">
 </head>
 <body>
 <header class="mast">
@@ -23,9 +24,128 @@
     <a href="#market">市场总览</a><a href="#lab">策略研究</a><a href="#books">模拟账户</a>
     <a href="#risk">风险与日志</a><a href="#ai">AI 观察</a>
   </nav>
-  <div class="tools"><span class="mode"><i></i>现货模拟</span><button id="sync" class="quiet" data-action="sync">同步行情</button></div>
+  <div class="tools"><span class="mode"><i></i>现货模拟</span><a id="deckToggle" href="#cockpit">科幻驾驶舱</a><button id="sync" class="quiet" data-action="sync">同步行情</button></div>
 </header>
 <div class="status" id="feed" aria-live="polite"></div>
+<!-- Persistent canvases keep their camera, context and listeners across Studio renders. -->
+<div id="cockpit" hidden>
+  <section class="deck" aria-label="星枢科幻驾驶舱">
+    <div class="deck-bar">
+      <div class="visor-switch" role="group" aria-label="主视觉风格">
+        <button type="button" data-style="halo"><svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="12" rx="10" ry="5"/><ellipse cx="12" cy="12" rx="5" ry="10" transform="rotate(38 12 12)"/><circle cx="12" cy="12" r="1.6"/></svg>时间光环 360°</button>
+        <button type="button" data-style="holo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 14l10 6 10-6M6 12V5m6 10V8m6 3V3M4 8h4v3H4zm6 2h4v3h-4zm6-5h4v3h-4z"/></svg>全息 K 线台</button>
+      </div>
+      <div class="deck-time" role="group" aria-label="驾驶舱 K 线周期">
+        <button type="button" data-unit="minute" title="联网查看 Bitget 公开分钟线及盘口，每 15 秒刷新">1分 ↗</button>
+        <button type="button" data-unit="1">1H</button><button type="button" data-unit="4">4H</button><button type="button" data-unit="24">日线</button>
+      </div>
+      <div class="deck-actions">
+        <button type="button" id="deckCam" aria-pressed="false">跟随价格</button>
+        <button type="button" id="deckTrack" aria-pressed="false" hidden>跟随现价</button>
+        <button type="button" id="deckParams" aria-expanded="false" aria-controls="deckIndicators">指标</button>
+        <button type="button" id="deckWide" aria-pressed="false" title="隐藏面板，放大主视觉">沉浸</button>
+        <button type="button" id="deckReset" aria-label="重置视角" title="重置视角">↺</button>
+      </div>
+    </div>
+    <div id="deckIndicators" hidden>
+      <button type="button" data-ind="ma7">MA7</button><button type="button" data-ind="ma25">MA25</button>
+      <button type="button" data-ind="ma99">MA99</button><button type="button" data-ind="boll">布林带</button>
+      <button type="button" data-ind="sr">压力 / 支撑</button><button type="button" data-ind="orders">委托参考价</button>
+      <button type="button" id="deckStill">减少动效</button>
+    </div>
+    <div class="stage" id="stage">
+      <div class="stage-sky">
+        <canvas id="halo" aria-label="可旋转的三维时间光环" hidden></canvas>
+        <canvas id="tower" aria-label="可旋转的全息 K 线台" hidden></canvas>
+        <canvas id="deckCanvas" aria-label="兼容模式三维 K 线" hidden></canvas>
+        <div id="stageWait" role="status">正在读取本地行情…</div>
+        <div id="towerFallback" hidden>兼容渲染</div>
+        <div id="skyLabel"></div>
+        <div class="sky-guide"><span id="guide"></span><span class="desk-gesture">拖动旋转　滚轮缩放　双击复位</span></div>
+      </div>
+      <section class="hud hud-tl">
+        <div class="hud-cap"><i></i><span id="eqKind">组合权益</span><em>USDT</em></div>
+        <div class="hud-number" id="eqValue">—</div>
+        <dl class="hud-grid" id="deckStats"></dl>
+        <div id="eqSpark"></div>
+        <div id="deckDate"></div>
+      </section>
+      <section class="hud hud-tr">
+        <div class="hud-cap">关注交易对 <em>FOCUS</em></div>
+        <select id="focusSel" aria-label="驾驶舱关注交易对"><option value="BTCUSDT">BTC / USDT</option><option value="ETHUSDT">ETH / USDT</option><option value="SOLUSDT">SOL / USDT</option></select>
+        <div class="hud-number" id="lastPx">—</div>
+        <div id="lastChg"></div><dl class="deck-kv" id="deckQuotes"></dl>
+      </section>
+      <section class="hud hud-bl">
+        <div class="hud-cap">仓位与风险 <em>EXPOSURE</em></div>
+        <div class="hud-number" id="upnlValue">—</div>
+        <small>未实现盈亏 · USDT</small>
+        <dl class="hud-grid" id="deckExposure"></dl>
+        <div class="beam"><i id="grossBar"></i></div>
+        <div class="hud-between"><span id="grossText"></span><span id="bookState"></span></div>
+        <div class="hud-between" id="deckLegs"></div>
+      </section>
+      <section class="hud hud-br">
+        <div class="hud-cap">模拟成交 <em>TRADE FLOW</em></div>
+        <div class="hud-number" id="flowVol">—</div>
+        <small id="flowScope"></small>
+        <dl class="hud-grid" id="deckTrades"></dl>
+        <div id="flowBar" class="beam"><i></i></div>
+        <div class="hud-between"><span id="buyRatio"></span><span id="sellRatio"></span></div>
+        <div id="flowList"></div>
+      </section>
+    </div>
+    <div class="deck-strip">
+      <label for="deckSource">账本来源</label><select id="deckSource"></select>
+      <button type="button" id="deckAlign" aria-pressed="false" hidden>对齐账本</button>
+      <a id="deckOpen" href="#lab">查看研究 ↗</a><span id="deckNote" role="status"></span>
+      <button id="deckJump" type="button">普通 K 线 ↓</button>
+    </div>
+  </section>
+  <div class="deck-pair">
+    <section class="deck-pane">
+      <div class="deck-heading"><h2>概率栅格 <em>PROBABILITY LATTICE</em></h2><small><span id="latTitleCount">0</span> 笔卖出</small></div>
+      <div class="deck-lattice">
+        <div class="deck-distribution">
+          <dl class="deck-kv"><div><dt>样本数</dt><dd id="latAll">0</dd></div><div><dt>盈利占比</dt><dd id="latWin">—</dd></div>
+          <div><dt>每笔期望</dt><dd id="latEv">—</dd></div><div><dt>平均盈利</dt><dd id="latAvgWin">—</dd></div>
+          <div><dt>平均亏损</dt><dd id="latAvgLoss">—</dd></div><div><dt>已实现合计</dt><dd id="latReal">—</dd></div></dl>
+          <p>每个光球代表一笔模拟卖出，按扣费后相对卖出成本的收益率分组。部分卖出单独计数。</p>
+        </div>
+        <div class="deck-scroll"><canvas id="lattice" aria-label="模拟卖出收益率分布"></canvas></div>
+      </div>
+    </section>
+    <section class="deck-pane">
+      <div class="deck-heading"><h2>市场脉搏 <em>PULSE</em></h2><span id="pulseSym"></span></div>
+      <div id="pulseMeta"></div>
+      <div class="deck-pulse"><canvas id="book" aria-label="公开盘口或按周期成交量"></canvas><canvas id="pulseChart" aria-label="已收盘价格与波动强度"></canvas></div>
+    </section>
+  </div>
+  <div class="deck-pair deck-map">
+    <section class="deck-pane">
+      <div class="deck-heading"><h2>策略沙盘 <em>HOLO SAND TABLE</em></h2><small id="graphMeta"></small></div>
+      <div id="graphLegend"></div>
+      <div class="deck-scroll"><canvas id="graph" aria-label="策略、交易对与结果的资金关联图"></canvas></div>
+    </section>
+    <aside class="deck-pane">
+      <div class="deck-heading"><h2>节点详情 <em>INSPECTOR</em></h2><select id="deckNode" aria-label="查看沙盘节点"></select></div>
+      <div id="inspTitle"></div><div id="inspType"></div>
+      <dl id="inspKv"></dl><canvas id="inspRadial" aria-label="相邻节点"></canvas><div id="inspN"></div>
+    </aside>
+  </div>
+  <div class="deck-pair">
+    <section class="deck-pane">
+      <div class="deck-heading"><h2>模拟账簿 <em>LEDGER</em></h2>
+        <div id="deckTabs"><button type="button" data-ledger="orders">委托</button><button type="button" data-ledger="positions">持仓</button><button type="button" data-ledger="trades">成交</button></div>
+      </div>
+      <div id="deckLedger" class="deck-scroll"></div>
+    </section>
+    <section class="deck-pane">
+      <div class="deck-heading"><h2>控制台 <em>CONSOLE</em></h2><a href="#risk">风险与日志 ↗</a></div>
+      <div id="deckLog"></div>
+    </section>
+  </div>
+</div>
 <main id="page" tabindex="-1">
   <section class="empty"><h1>正在读取本地账本…</h1></section>
 </main>
@@ -38,5 +158,16 @@
 </dialog>
 <noscript>请在浏览器中启用 JavaScript。</noscript>
 <script src="js/studio-plots.js" defer></script>
+<script src="vendor/three.min.js" defer></script>
+<script src="js/util.js" defer></script>
+<script src="js/indicators.js" defer></script>
+<script src="js/tower.js" defer></script>
+<script src="js/halo.js" defer></script>
+<script src="js/lattice.js" defer></script>
+<script src="js/pulse.js" defer></script>
+<script src="js/graph.js" defer></script>
+<script src="js/cockpit-model.js" defer></script>
+<script src="js/cockpit-canvas.js" defer></script>
+<script src="js/cockpit.js" defer></script>
 <script src="js/studio.js" defer></script>
 </body></html>

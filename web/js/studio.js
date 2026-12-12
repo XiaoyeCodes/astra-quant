@@ -94,13 +94,22 @@
       <hr class="sep"><div class="row"><small>${date(r.asOf)} UTC</small><a href="#ai">查看依据 →</a></div>`;
   }
   const chart = eq => `<div id="readout" role="status"></div><canvas id="plot" tabindex="0" class="${eq?'equity':''}" aria-label="${eq?'组合、基准和回撤曲线':'K 线与成交量'}，左右方向键查看数值"></canvas>`;
+  async function selectMarket(next,hours) {
+    if(route()[0]!=='market'||!Object.hasOwn(state.market,next)) return;
+    symbol=next;
+    if(hours) { interval=hours; window.StudioDeck?.resetInterval(); }
+    plots.clear();
+    try { await marketView(++generation); } catch(e) { failed(e); }
+  }
   async function marketView(gen) {
     const m=state.market[symbol], list=Object.entries(state.market);
     const cache=await Promise.all(list.map(async ([s,r])=>r.count?api('chart?symbol='+s+'&n=25&hours=1').catch(()=>null):null));
-    const data=m.count ? await api('chart?symbol='+symbol+'&n='+(innerWidth<680?55:132)+'&hours='+interval).catch(()=>null) : null;
+    const data=m.count ? await api('chart?symbol='+symbol+'&n=200&hours='+interval).catch(()=>null) : null;
     if(gen!==generation) return;
+    window.StudioDeck?.show({status:state,symbol,interval,rows:data?.rows||[],api,select:selectMarket});
+    if(data) data.rows=data.rows.slice(innerWidth<680?-55:-132);
     const first=data?.rows[0], last=data?.rows.at(-1);
-    const actions=`<a class="btn quiet" href="#books">模拟账户　${state.runs.filter(d=>!d.archived).length}</a><a class="btn primary" href="#lab">＋　新建研究</a>`;
+    const actions=`<a class="btn quiet" href="#cockpit">科幻驾驶舱 ↑</a><a class="btn quiet" href="#books">模拟账户　${state.runs.filter(d=>!d.archived).length}</a><a class="btn primary" href="#lab">＋　新建研究</a>`;
     page.innerHTML=hero('01　/　MARKET','市场总览','',actions)+`<div class="layout">
       <section class="panel">
         <div class="row segrow"><h2 class="headline">${sym(symbol)} / USDT <span class="chip">现货</span>${!m.current?pill('历史数据','warn'):''}</h2>
@@ -642,7 +651,7 @@
     if(gen!==generation) return;
     report=d;
     page.innerHTML=hero('02　/　STUDY REPORT',d.title,date(d.start)+' → '+date(d.end)+' UTC　·　期末按收盘估值',
-      `<a href="#lab" class="btn">研究设置</a>${action('reproduce','核对复现')}${action('reuse','复制参数','primary')}`)+
+      `<a href="#cockpit/report/${d.id}" class="btn">驾驶舱 ↗</a><a href="#lab" class="btn">研究设置</a>${action('reproduce','核对复现')}${action('reuse','复制参数','primary')}`)+
       `<div class="layout"><div class="stack">${versionNote(d)}<div id="repro" class="note" hidden></div>${overview(d)}${intrabarPanel(d)}${references(d)}${periodPanel(d)}${allocation(d)}${robustness(d)}${manifest(d)}${journal(d)}</div>
         <aside class="stack">${archives(id)}<div class="note">回测包含模拟成本，交易所精度采用单次快照。极端行情、排队和实际网络延迟可能改变结果。</div></aside></div>`;
     plots.display(d.curve,true,d.config.capital);
@@ -808,7 +817,7 @@
       history.replaceState(null,'',pageKey);
     }
     const title=risk?hero('04　/　RISK & AUDIT','风险与日志','核对保护线、账户事件和本地备份。暂停或重启不会重置风险起点。',action('refresh','刷新')):
-      hero('03　/　SIMULATION','模拟账户','历史回放与前向模拟各自保存进度，账户之间不共享资金。',action('refresh','刷新')+'<a class="btn primary" href="#lab">＋　新建账户</a>');
+      hero('03　/　SIMULATION','模拟账户','历史回放与前向模拟各自保存进度，账户之间不共享资金。',(d?`<a class="btn" href="#cockpit/account/${d.id}">驾驶舱 ↗</a>`:'')+action('refresh','刷新')+'<a class="btn primary" href="#lab">＋　新建账户</a>');
     const content=d?versionNote(d)+controls(d,selected,risk)+(risk?observationRecord(d)+riskPanel(d):overview(d)+allocation(d))+books(d)+publicBook(d)+journal(d)+manifest(d):
       empty(error?'无法打开该账户':'创建第一份模拟账户',error||'到策略研究页选择交易对与策略，再选择历史回放或前向模拟。','<a class="btn" href="#lab">前往研究页 →</a>','panel');
     page.innerHTML=title+`<div class="layout rail"><aside class="stack">${accounts(selected?.id,risk)}
@@ -843,6 +852,7 @@
   }
   async function refresh(quiet=false) {
     const gen=++generation, [name,id]=route(), nextKey=location.hash;
+    if(name!=='market' || nextKey==='#plain') window.StudioDeck?.hide();
     const previous=state, next=await api('status');
     if(gen!==generation) return;
     state=next; lastRefresh=Date.now(); status();
@@ -850,7 +860,8 @@
       if(name==='lab') recalculate();
       const changed=JSON.stringify(previous?.market)!==JSON.stringify(next.market);
       const current=account && state.runs.find(r=>r.id===account.id);
-      const redraw=(name==='market' && changed) || (name==='ai' && (changed || previous?.advice.scored!==next.advice.scored))
+      const redraw=(name==='market' && (changed || JSON.stringify(previous?.runs)!==JSON.stringify(next.runs) ||
+        JSON.stringify(previous?.reports)!==JSON.stringify(next.reports))) || (name==='ai' && (changed || previous?.advice.scored!==next.advice.scored))
         || (name==='books' && (current?.revision!==account?.revision || current?.issue!==account?.issue ||
           previous?.runs.length!==next.runs.length || (account?.mode==='paper' && (changed||previous?.lastDepth!==next.lastDepth))))
         || (name==='risk' && (changed || current?.revision!==account?.revision || current?.issue!==account?.issue ||
@@ -900,8 +911,7 @@
     const key=button.dataset.action;
     if(key==='refresh') { await refresh(); toast('已刷新'); return; }
     if(key==='symbol'||key==='time') {
-      if(key==='symbol') symbol=button.dataset.symbol; else interval=Number(button.dataset.hours);
-      await marketView(++generation); return;
+      await selectMarket(button.dataset.symbol||symbol,Number(button.dataset.hours)); return;
     }
     if(key==='sync'||key==='syncMore') {
       let days=90;

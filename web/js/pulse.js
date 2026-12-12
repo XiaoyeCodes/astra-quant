@@ -4,15 +4,26 @@
   const P = { book: null, chart: null, s: null };
   A.Pulse = P;
 
+  function tickLabel(t,step) {
+    const iso=new Date(t).toISOString();
+    return step===60000?iso.slice(11,16):step>=86400000?iso.slice(5,10):iso.slice(8,13).replace('T','/');
+  }
+
   P.init = function (bookCv, chartCv) {
     P.book = bookCv; P.chart = chartCv;
-    const loop = () => { requestAnimationFrame(loop); if (!document.hidden && P.s && P.chart.getClientRects().length) draw(); };
+    const loop = (ts) => { requestAnimationFrame(loop); if (!document.hidden && P.s && (!P.s.studio || A.deckVisible(P.chart,ts,6)) && P.chart.getClientRects().length) draw(); };
     requestAnimationFrame(loop);
   };
   P.update = function (s) {
     P.s = s;
     const t = s.ticker;
     A.$('pulseSym').textContent = s.focus.symbol;
+    if (s.studio) {
+      A.$('pulseMeta').textContent = s.book
+        ? '公开盘口 · ' + A.hhmmss(s.book.ts,true) + ' UTC　/　分钟收盘'
+        : (s.step===60000?'分钟盘口不可用':'逐根成交量') + '　/　收盘价 · UTC';
+      return;
+    }
     if (t) {
       const spr = t.ask && t.bid ? t.ask - t.bid : null;
       A.$('pulseMeta').textContent = `BID ${A.fmtPx(t.bid)} · ASK ${A.fmtPx(t.ask)} · SPREAD ${spr === null ? '—' : A.fmtPx(spr)}`;
@@ -29,7 +40,21 @@
     const C = A.C;
     ctx.clearRect(0, 0, w, h);
     const book = P.s.book || { bids: [], asks: [] };
-    const rows = Math.max(4, Math.floor((h - 40) / 2 / 13));
+    if (P.s.studio && !P.s.book) {
+      const bars = P.s.candles.slice(-Math.max(3, Math.floor((h-24)/16)));
+      const max = Math.max(1e-9,...bars.map(x=>x[5]));
+      ctx.font = '10px '+C.mono; ctx.fillStyle=C.ink2; ctx.textAlign='left';
+      ctx.fillText('VOLUME · '+P.s.focus.symbol.slice(0,-4),0,12);
+      bars.forEach((r,i)=>{
+        const y=i*16+22, col=r[4]>=r[1]?C.bull:C.bear;
+        ctx.fillStyle=A.alpha(col,.2);ctx.fillRect(0,y,r[5]/max*w,14);
+        ctx.fillStyle=col;ctx.textAlign='left';
+        ctx.fillText(tickLabel(r[0]+P.s.step,P.s.step),1,y+11);
+        ctx.textAlign='right';ctx.fillText(A.fmtCompact(r[5]),w-3,y+11);
+      });
+      return;
+    }
+    const rows = Math.max(3, Math.floor((h - 55) / 2 / 13));
     const asks = book.asks.slice(0, rows).reverse();
     const bids = book.bids.slice(0, rows);
     const maxQ = Math.max(1e-9, ...asks.map((r) => r[1]), ...bids.map((r) => r[1]));
@@ -47,7 +72,7 @@
       y += rowH;
     };
     asks.forEach((r) => row(r, C.bear));
-    const last = P.s.ticker ? P.s.ticker.last : null;
+    const last = P.s.studio ? (bids[0][0]+asks[asks.length-1][0])/2 : P.s.ticker ? P.s.ticker.last : null;
     ctx.strokeStyle = C.line2; ctx.beginPath(); ctx.moveTo(0, y + 1.5); ctx.lineTo(w, y + 1.5); ctx.stroke();
     ctx.font = `600 11.5px ${C.mono}`; ctx.fillStyle = C.ink; ctx.textAlign = 'left';
     ctx.fillText(last ? A.fmtPx(last) : '—', 0, y + 15);
@@ -63,9 +88,9 @@
     const { ctx, w, h } = A.prep(P.chart);
     const C = A.C, s = P.s;
     ctx.clearRect(0, 0, w, h);
-    const ticks = s.ticks.slice(-300);
+    const ticks = s.ticks.slice(s.studio?-72:-300);
     if (ticks.length < 2) {
-      ctx.fillStyle = C.ink3; ctx.font = `11px ${C.ui}`; ctx.textAlign = 'center'; ctx.fillText('等待实时价格', w / 2, h / 2);
+      ctx.fillStyle = C.ink3; ctx.font = `11px ${C.ui}`; ctx.textAlign = 'center'; ctx.fillText(s.studio?'等待收盘数据':'等待实时价格', w / 2, h / 2);
       return;
     }
     const padR = 62, padT = 14, pulseH = 40, padB = 18 + pulseH + 10;
@@ -141,7 +166,8 @@
     for (let i = 0; i <= 4; i++) {
       const t = t0 + ((t1 - t0) * i) / 4;
       ctx.textAlign = i === 0 ? 'left' : i === 4 ? 'right' : 'center';
-      ctx.fillText(A.hhmmss(t), (i / 4) * (w - padR), h - pulseH - 14);
+      const str = !s.studio ? A.hhmmss(t) : tickLabel(t,s.step);
+      if (w>=310 || i%2===0) ctx.fillText(str, (i / 4) * (w - padR), h - pulseH - 14);
     }
 
     // pulse strength
