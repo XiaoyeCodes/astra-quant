@@ -354,12 +354,18 @@
       else{context.live=null;render();pulse();}
     });
   }
+  // Persist the user's choice on navigation. A market fetch may be cancelled
+  // by a reload, another tab switch or a slow feed before show() ever runs.
+  function rememberView(){
+    const flag=location.hash.split('/')[0];
+    if(flag==='#plain'||flag==='#cockpit') A.store.set('studio.deck',flag==='#cockpit');
+  }
+  window.addEventListener('hashchange',rememberView);
+  rememberView();
   function show(next){
     const direct=location.hash.match(/^#cockpit\/(report|account)\/([a-zA-Z0-9_-]{1,28})$/);
     const key=direct?direct[1]+'/'+direct[2]:'';
     const flag=location.hash.split('/')[0];
-    if(flag==='#plain')A.store.set('studio.deck',false);
-    if(flag==='#cockpit')A.store.set('studio.deck',true);
     if(flag==='#plain'||(flag!=='#cockpit'&&!A.store.get('studio.deck',true))){hide();return;}
     const prev=context;context=next;
     if(prev?.symbol===next.symbol)context.live=prev.live;

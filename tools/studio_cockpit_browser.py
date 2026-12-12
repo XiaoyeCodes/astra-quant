@@ -122,12 +122,14 @@ def check(browser,url,runtime,args,software):
         expect(q("#eqValue")).to_have_text("—")
         q("#deckToggle").click()
         expect(q("#cockpit")).not_to_be_visible()
+        assert page.evaluate("localStorage.getItem('astra.studio.deck')")=="false"
         page.goto(url+"/#market")
         page.reload()
         q("#plot").wait_for()
         expect(q("#cockpit")).not_to_be_visible()
         q("#deckToggle").click()
         expect(q("#cockpit")).to_be_visible()
+        assert page.evaluate("localStorage.getItem('astra.studio.deck')")=="true"
         q('#deckSource').select_option("account/review")
         wait_deck()
         for width in (1920,1366,1180,1024,950,941,940,820,720,520,390,360,320):
