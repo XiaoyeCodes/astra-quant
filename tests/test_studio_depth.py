@@ -1,5 +1,6 @@
 """Public order book quality measurements remain isolated from the trading ledger."""
 from pathlib import Path
+from copy import deepcopy
 import sys
 import tempfile
 import unittest
@@ -12,6 +13,9 @@ from app.studio.api import Runtime
 from app.studio.market import HOUR,SYMBOLS,Market,PublicFeed,DEFAULT_RULES,atomic,boundary,now_ms
 from app.studio.ledger import IntegrityError
 from app.studio.service import Service
+from app.studio.market import digest
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"tools"))
+from studio_verify_forward import check
 
 
 class Public:
@@ -64,7 +68,7 @@ class DepthAuditTests(unittest.TestCase):
         with self.assertRaises(IntegrityError):
             depth.estimate(record,{},fills)
 
-    def paper(self):
+    def paper(self,key=None):
         tmp=tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root=Path(tmp.name)
@@ -78,11 +82,55 @@ class DepthAuditTests(unittest.TestCase):
             atomic(m.path(sym),bars)
         atomic(m.folder/"instruments.json",dict(ts=now_ms(),rules=DEFAULT_RULES))
         svc=Service(root,m)
-        k=svc.create("paper",{})
+        k=svc.create("paper",{},key=key)
         rt=Runtime(root)
         rt.service=svc
         clock.return_value=(stamp+HOUR+60_000)*1_000_000
         return svc,rt,k,clock
+
+    def receipt(self):
+        s,rt,k,clock=self.paper("forward")
+        steps=[]
+        for _ in range(2):
+            rt._tick()
+            d,rows,events=s.db.snapshot(k)
+            proof=s.verify(k)
+            steps.append(dict(boundary=d["state"]["last"],observed=d["changed"],deltaSeconds=60,
+                              events=proof["events"],pending=proof["pending"],fills=proof["fills"],
+                              equity=rows[-1]["equity"],chain=proof["checksum"]))
+            rt.service=s=Service(s.root,market=s.market)
+            clock.return_value+=HOUR*1_000_000
+        data={k:v[-171:-1] for k,v in s.market.data(SYMBOLS).items()}
+        doc=dict(mode="public-paper-test",steps=steps,passed=True,restarted=True,version=d["version"],
+                 config=d["config"],rules=d["rules"],start=d["start"],created=d["created"],
+                 inputHash=digest(data),events=events,rows=rows,timing=proof["timing"],
+                 compare=s.compare(k),parity=dict(state=True,samples=True,events=True),
+                 depth=depth.summary(s.db,k,events,d["revision"],True))
+        return doc,data
+
+    def test_offline_receipt_rebuilds_finances_and_public_book(self):
+        doc,data=self.receipt()
+        checked=check(doc,data)
+        self.assertEqual(checked["fills"],doc["compare"]["fills"])
+        self.assertEqual(checked["samplesHash"],doc["compare"]["samplesHash"])
+        self.assertGreater(checked["depth"]["valid"],0)
+        self.assertEqual(checked["depth"]["missingSnapshots"],0)
+
+    def test_offline_receipt_rejects_modified_measurements(self):
+        doc,data=self.receipt()
+        for edit in (lambda d:d["events"][0].update(seq=3),
+                     lambda d:d["rows"][1].update(equity=0),
+                     lambda d:d["compare"].update(stateHash=""),
+                     lambda d:d["steps"][0].update(chain=""),
+                     lambda d:d["steps"][1].update(observed=0),
+                     lambda d:d["depth"]["sources"][0]["snapshot"].update(ts=0),
+                     lambda d:d["depth"]["rows"][0].update(observed=1000000)):
+            changed=deepcopy(doc)
+            edit(changed)
+            with self.subTest(line=edit.__code__.co_firstlineno),self.assertRaises(ValueError):
+                check(changed,data)
+        with self.assertRaisesRegex(ValueError,"缺少公开行情"):
+            check(doc,dict(data,BTCUSDT=data["BTCUSDT"][1:]))
 
     def test_observation_commits_separately_survives_replay_and_backup(self):
         svc,rt,k,clock=self.paper()

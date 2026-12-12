@@ -217,7 +217,9 @@ class Service:
         trial=simulate(c,data,saved["rules"],a,z)
         rebuilt=report(trial,data,a,z)
         if "evaluation" in saved:
-            rebuilt["evaluation"]=evaluation(c,data,saved["rules"],a,z)
+            if not isinstance(saved["evaluation"],dict):
+                raise IntegrityError("稳健性验证记录损坏")
+            rebuilt["evaluation"]=evaluation(c,data,saved["rules"],a,z,saved=saved["evaluation"])
         # Older charts did not sample the benchmark or store exact drawdowns.
         # Check every original plot point against the rerun as well as all full samples.
         if "plotVersion" not in saved and "samplesHash" in saved:

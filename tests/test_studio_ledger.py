@@ -190,6 +190,49 @@ class LedgerTests(unittest.TestCase):
         with self.assertRaises(IntegrityError):
             self.s.reproduce(key)
 
+    def test_stress_calendar_does_not_move_when_cache_grows(self):
+        for sym,rows in self.bars.items():
+            atomic(self.market.path(sym),rows[20:])
+        key=self.s.study(single(),stress=True)
+        doc=self.s.db.report(key)
+        self.assertEqual(doc["start"],self.bars[BTC][32].t)
+        self.assertEqual(doc["evaluation"]["start"],self.bars[BTC][35].t)
+        self.assertEqual(doc["evaluation"]["inputs"],dict(warmupBars=15,
+            historyStart=self.bars[BTC][20].t,
+            historyHash=digest({s:v[20:] for s,v in self.bars.items()})))
+        for sym,rows in self.bars.items():
+            atomic(self.market.path(sym),rows)
+        self.assertTrue(Service(self.root).reproduce(key)["checks"]["evaluation"])
+        # The previous release already stored the common calendar. It can be
+        # replayed without inventing a seal for inputs that were never hashed.
+        doc["evaluation"].pop("inputs")
+        with self.s.db.transaction(True) as db:
+            db.execute("UPDATE reports SET body=?, checksum=? WHERE id=?",(encode(doc),digest(doc),key))
+        self.assertTrue(self.s.reproduce(key)["checks"]["evaluation"])
+
+    def test_stress_seals_only_the_required_extended_lookback(self):
+        begin=self.bars[BTC][55].t
+        end=self.bars[BTC][300].t
+        key=self.s.study(single(),begin=begin,end=end,stress=True)
+        baseline=self.s.study(single(),begin=begin,end=end)
+        changed=list(self.bars[BTC])
+        for i in (39,300):
+            changed[i]=changed[i]._replace(v=152.)
+        atomic(self.market.path(BTC),changed)
+        self.assertTrue(self.s.reproduce(key)["passed"])
+        changed[40]=changed[40]._replace(v=123.)
+        atomic(self.market.path(BTC),changed)
+        self.assertTrue(self.s.reproduce(baseline)["passed"])
+        with self.assertRaisesRegex(ValueError,"稳健性验证.*校验"):
+            self.s.reproduce(key)
+
+    def test_stress_refuses_truncated_extra_history(self):
+        key=self.s.study(single(),begin=self.bars[BTC][50].t,stress=True)
+        for sym,rows in self.bars.items():
+            atomic(self.market.path(sym),rows[38:])
+        with self.assertRaisesRegex(ValueError,"稳健性验证.*缺失"):
+            self.s.reproduce(key)
+
     def test_independent_windows_are_equal_calendar_resets(self):
         start,end=self.bars[BTC][50].t,self.bars[BTC][397].t
         a=self.s.study(single(),begin=start,end=end)

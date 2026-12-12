@@ -7,7 +7,7 @@ import json
 import statistics
 
 from .engine import Portfolio, ENGINE
-from .market import HOUR, DEFAULT_RULES, digest, encode
+from .market import HOUR, DEFAULT_RULES, DataError, digest, encode
 from .metrics import bootstrap, performance, sampled, corr, max_dd, returns, before_flat
 from .strategies import checked, warmup
 
@@ -182,17 +182,38 @@ def compact(m):
                                "sharpe","avgExposure","smallSample","activeBars","bars")}
 
 
-def evaluation(c, data, rules=None, start=None, end=None):
+def evaluation(c, data, rules=None, start=None, end=None, *, saved=None):
     """Run robustness checks on a common calendar. No evaluation period selects a live setting."""
     c = checked(c)
     rules = rules or DEFAULT_RULES
     variants_ = list(variants(c))
-    a = max(start or 0, max(warmup(x) for _,x in variants_)-1)
+    lookback = max(warmup(x) for _,x in variants_)-1
+    a = max(start or 0, lookback)
     sample = data[c["symbols"][0]]
     z = len(sample) if end is None else end
+    step = HOUR*c["hours"]
+    if saved is not None:
+        # Importing earlier candles must not move an existing study's common
+        # calendar. Older reports stored the effective start but no input seal.
+        if (not isinstance(saved,dict) or type(saved.get("start")) is not int
+                or not 0<z<=len(sample) or saved.get("end")!=sample[z-1].t+step):
+            raise DataError("稳健性验证的原始区间无效")
+        fixed = (saved["start"]-sample[0].t)//step
+        if not a<=fixed<z or sample[fixed].t!=saved["start"]:
+            raise DataError("稳健性验证的共同区间或预热行情缺失")
+        a = fixed
     n = z-a
     if n < 120:
         raise ValueError("压力测试需预热后至少 120 根完整 K 线")
+    # The longest sensitivity variant may read bars before the base study's
+    # own warmup. Seal that entire interval, including volume and all symbols.
+    seal = {}
+    if saved is None or "inputs" in saved:
+        inputs = dict(warmupBars=lookback,historyStart=sample[a-lookback].t,
+                      historyHash=digest({s:v[a-lookback:z] for s,v in data.items()}))
+        if saved is not None and saved["inputs"]!=inputs:
+            raise DataError("稳健性验证的预热或正式行情校验值不同")
+        seal["inputs"] = inputs
     width = n//5
     split = a+width*3
 
@@ -227,7 +248,7 @@ def evaluation(c, data, rules=None, start=None, end=None):
         for spec in c["books"]:
             solo=dict(c,books=[dict(spec,weight=budget)])
             standalone.append(dict(id=spec["id"],weight=budget,**trial(solo)))
-    return dict(start=sample[a].t, end=sample[z-1].t+HOUR*c["hours"],standalone=standalone,
+    return dict(**seal,start=sample[a].t, end=sample[z-1].t+step,standalone=standalone,
                 base=compact(result.metrics), split=sample[split].t,
                 inSample=trial(c,a,split), outOfSample=trial(c,split,z),
                 stress=trial(stress), latency=trial(dict(c,delay=min(c["delay"]+1,5))),

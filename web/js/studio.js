@@ -386,7 +386,7 @@
         <div class="split">${[limits,costs].map(group=>dl(Object.entries(group).map(([k,v])=>[v[0],c[k]??0]))).join('')}</div>
         <hr class="sep">
         <p>精度快照　${d.instrumentTime?date(d.instrumentTime)+' UTC':'静态假设'}</p>
-        ${[['行情',d.historyHash||d.observedHash],['配置',d.settingsHash],['事件',d.eventsHash],['流水链',d.chain]].map(([k,v])=>v?`<p>${k}</p><code class="code">${esc(v)}</code>`:'').join('')}
+        ${[['行情',d.historyHash||d.observedHash],['稳健性验证行情（含最长预热）',d.evaluation?.inputs?.historyHash],['配置',d.settingsHash],['事件',d.eventsHash],['流水链',d.chain]].map(([k,v])=>v?`<p>${k}</p><code class="code">${esc(v)}</code>`:'').join('')}
       </details></section>`;
   }
   function robustness(d) {
@@ -400,6 +400,7 @@
       ['延迟 +1 根',e.latency],['成交量上限 ÷5',e.liquidity],...e.sensitivity.map(x=>['观察期 ×'+x.scale,x])];
     return `<section class="panel">${heading('稳健性验证',pill('逐步一致 '+e.prefixBars+' 根',e.prefixPassed?'up':'warn'))}
       <p class="subtle">共同起点 ${date(e.start)} UTC　·　样本分界 ${date(e.split)} UTC。为预留最长观察期，起点可能与主报告不同。各分段独立重置本金。</p>
+      ${e.inputs?`<p class="sub">从 ${date(e.inputs.historyStart)} UTC 起额外保留 ${e.inputs.warmupBars} 根预热数据。复现时校验覆盖全部观察期的行情摘要。</p>`:'<p class="sub">此旧报告保留了共同起点，未单独记录最长观察期所用的行情摘要。</p>'}
       ${table(['情景','>净收益','>回撤','>基准','>平均仓位','>成交','>卖出'],cases.map(([label,x])=>`<tr><td>${label}</td>${gain(x.total)}${ncell(pct(x.maxDD))}${gain(x.benchmark)}${ncell(pct(x.avgExposure))}${ncell(x.trades)}${ncell(x.sells,x.smallSample?'warn':'')}</tr>`))}
       ${e.standalone?.length?`<hr class="sep"><h3>相同预算下单独运行</h3>
         <p class="sub">逐个策略独立分配 ${num(e.standalone[0].weight,1)}% 本金，保留原有组合和单币种限制。与原组合中的实际贡献分开解读。</p>
