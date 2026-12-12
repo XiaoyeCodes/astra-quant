@@ -7,10 +7,10 @@ import secrets
 import threading
 
 from .engine import Portfolio, ENGINE, risk_lines
-from . import depth
+from . import depth, intrabar
 from .execution import reserved
 from .ledger import Ledger, IntegrityError, Conflict, safe_id
-from .market import HOUR, SYMBOLS, Market, DataError, boundary, digest, now_ms
+from .market import HOUR, SYMBOLS, Market, DataError, align, boundary, digest, now_ms
 from .metrics import performance, sampled, before_flat
 from .research import buy_hold, simulate, report, evaluation, comparable, independent_windows
 from .replay import archive, compare as replay_compare, span_hash
@@ -172,16 +172,18 @@ class Service:
     def study(self,raw,name="",begin=None,end=None,stress=False):
         c=new_config(raw)
         name=title(name, "稳健性验证" if stress else "组合回测")
-        data=self._dataset(c)
+        hourly,info=self.market.snapshot(c["symbols"])
+        data=align(hourly,c["hours"]) if c["hours"]>1 else hourly
         a,z=_range(c,data,begin,end)
         key=_id()
         # Both inputs and the simulated instrument rules are frozen for this entire experiment.
-        info=self.market.instruments()
         rules=info["rules"]
         # The database key is distinct from the deterministic study order namespace.
         r=simulate(c,data,rules,a,z)
         body=report(r,data,a,z)
         body.update(id=key,title=name,created=now_ms(),instrumentTime=info["ts"],events=r.events)
+        if c["hours"]>1:
+            body["hourlyHash"]=digest(align(hourly,1,body["start"],body["end"]))
         if stress:
             body["evaluation"]=evaluation(c,data,rules,a,z)
         self.db.add_report(key,name,body,r.rows)
@@ -210,10 +212,35 @@ class Service:
             self._study_input(docs[1],data)
         return independent_windows(docs,data,a,z,days)
 
+    def _hourly(self,saved):
+        c=saved["config"]
+        series=self.market.data(c["symbols"],1,saved["start"],saved["end"])
+        # Original hourly reports already contain a fingerprint of every hour.
+        # For legacy 4h/1d reports only the aggregate can be guaranteed.
+        expected=saved["periodHash"] if c["hours"]==1 else saved.get("hourlyHash")
+        if (expected and digest(series)!=expected
+                or c["hours"]>1 and digest(align(series,c["hours"]))!=saved["periodHash"]):
+            raise DataError("逐小时行情与原报告的区间校验值不同")
+        return series,bool(expected)
+
+    def intrabar(self,key):
+        saved=self.db.report(key)
+        c,_,_,_=self._study_input(saved)
+        series,sealed=self._hourly(saved)
+        rows=self.db.full_curve(saved)
+        result=intrabar.examine(c,series,rows)
+        if result["strategy"]["drawdown"]!=saved["metrics"]["maxDD"]:
+            raise IntegrityError("未能还原原报告的收盘回撤")
+        result.update(format="astra-intrabar/1",engine=ENGINE,id=key,sealed=sealed,
+                      samplesHash=saved["samplesHash"],settingsHash=saved["settingsHash"])
+        return dict(result,checksum=digest(result))
+
     def reproduce(self,key):
         """Repeat a saved experiment using its exact dates, strategy settings and precision snapshot."""
         saved=self.db.report(key)
         c,data,a,z=self._study_input(saved)
+        if "hourlyHash" in saved:
+            self._hourly(saved)
         trial=simulate(c,data,saved["rules"],a,z)
         rebuilt=report(trial,data,a,z)
         if "evaluation" in saved:
@@ -254,11 +281,10 @@ class Service:
                 raise Conflict("重复的启动请求，请检查账户列表")
             if sum(active(d) for d in existing)>=12:
                 raise ValueError("最多同时保留 12 个活动账户，请先归档旧回放")
-            data=self._dataset(c)
+            data,info=self.market.snapshot(c["symbols"],c["hours"])
             step=c["hours"]*HOUR
             sample=data[c["symbols"][0]]
             bm="BTCUSDT" if "BTCUSDT" in data else c["symbols"][0]
-            info=self.market.instruments()
             if mode=="paper":
                 if begin is not None or end is not None:
                     raise ValueError("前向模拟不能指定历史起点")
@@ -299,7 +325,10 @@ class Service:
                 raise ValueError("账户已归档")
             c=d["config"]
             step=c["hours"]*HOUR
-            data=self._dataset(c)
+            if d["mode"]=="paper":
+                data,info=self.market.snapshot(c["symbols"],c["hours"])
+            else:
+                data=self._dataset(c)
             sample=data[c["symbols"][0]]
             first=sample[0].t
             index=(d["state"]["last"]-first)//step
@@ -314,7 +343,6 @@ class Service:
                     raise DataError("存在断线缺口，需人工确认历史补算")
                 if len(sample)-index>720:
                     raise DataError("缺失超过 720 个周期，请归档后新建模拟账户")
-                info=self.market.instruments()
                 if not info["ts"] or not 0<=now_ms()-info["ts"]<=24*HOUR:
                     raise DataError("交易规则已过期，请同步后重试")
                 if any(info["rules"][s]!=d["rules"][s] for s in c["symbols"]):

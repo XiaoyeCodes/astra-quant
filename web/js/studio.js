@@ -14,7 +14,7 @@
   const colors = {running:'up',paused:'warn',exiting:'down',risk:'down',blocked:'down',freeze:'down',error:'down',reject:'warn',fill:'up',up:'up',down:'down',volatile:'warn'};
   const labels = {BTCUSDT:'Bitcoin',ETHUSDT:'Ethereum',SOLUSDT:'Solana'};
   let state, account, report, draft, busy=false, generation=0, symbol='BTCUSDT', interval=1;
-  let toastTimer, pageKey='', lastRefresh=0, measured=null;
+  let toastTimer, pageKey='', lastRefresh=0, measured=null, repriced=null;
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const num = (v,d=2) => Number.isFinite(v) ? v.toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d}) : '—';
   const pct = (v,signed=false,d=2) => Number.isFinite(v) ? (signed&&v>0?'+':'')+num(v*100,d)+'%' : '—';
@@ -34,7 +34,7 @@
   const dl = items => `<dl>${items.map(([k,v])=>`<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>`;
   const route = () => {
     const [name, id] = location.hash.slice(1).split('/');
-    return [ ['market','lab','risk','books','ai','report'].includes(name)?name:'market', /^[a-zA-Z0-9_-]{1,28}$/.test(id)?id:null ];
+    return [ ['market','lab','matrix','risk','books','ai','report'].includes(name)?name:'market', /^[a-zA-Z0-9_-]{1,28}$/.test(id)?id:null ];
   };
   function toast(msg,err=false,hold=false) {
     const el=$('#notice'); clearTimeout(toastTimer);
@@ -64,7 +64,7 @@
     for(;;) {
       toast(message+' · '+Math.round((Date.now()-start)/1000)+' 秒',false,true);
       await new Promise(r=>setTimeout(r,650));
-      const j=await api('job?id='+job+(kind==='windows'?'&view=file':''));
+      const j=await api('job?id='+job+(['windows','intrabar','matrix'].includes(kind)?'&view=file':''));
       if(j.state==='done') return j.value;
       if(j.state==='failed') throw new Error(j.error);
     }
@@ -159,6 +159,115 @@
     const start=end-first>=200*24*hour?end-180*24*hour:null;
     return {config,name:'',stress:false,start,end:null};
   }
+  let matrixCache=null;
+  const tfName=h=>h===24?'日线':h+' 小时';
+  const matrixName=k=>k==='default'?'默认三策略':k==='five'?'五策略等分':state.catalog[k]?.label||k;
+  function matrixView() {
+    const prior=matrixCache?.result;
+    const end=Math.floor(Math.min(...Object.values(state.market).map(x=>x.end||0))/(24*hour))*24*hour;
+    const choices=(id,label,options,picked,unit)=>`<label class="field">${label}<select id="${id}">${options.map(n=>option(n,n+unit,picked)).join('')}</select></label>`;
+    page.innerHTML=hero('02　/　CROSS-TIMEFRAME','跨周期对照','同一段行情，7 种固定配置，分别以 1 小时、4 小时、日线运行。每段从空仓开始。',
+      '<a href="#lab" class="btn">返回策略研究</a>')+`<div class="stack">
+      <section class="panel" id="matrixSettings">
+        <div class="form-grid mx-form">
+          ${choices('matrixDays','每段时长',[7,30,90,180,365],prior?.days||180,' 天')}
+          ${choices('matrixCount','连续分段',[1,2,3,6,9,10],prior?.count||1,' 段')}
+          <label class="field">终点 UTC 00:00 · 不含当天<input id="matrixEnd" required type="date" max="${end?date(end,10):''}" value="${end?date(prior?.end||end,10):''}"></label>
+          ${action('sweep','运行对照　→','primary wide')}
+        </div>
+        <p class="sub" id="matrixScope"></p>
+      </section>
+      <div class="stack" id="matrixOutput"></div>
+      <section class="panel" id="matrixMethod">${heading('固定参数与解读',pill('独立研究 · 不创建账户'))}
+        <p class="subtle">使用 BTC、ETH、SOL 的共同小时行情。每组本金 10,000 USDT，分配 80%，另保留现金 20%。组合上限 80%，单币种 45%，单次买入 12%。手续费 10 bp，滑点 5 bp。使用工作台默认保护参数，止损后永久停用。</p>
+        ${table(['配置','初始分配','观察期 / 根','交易范围'],[
+          '<tr><td>默认三策略</td><td>突破 30% · 动量 25% · 再平衡 25%</td><td>120 / 168 / 96</td><td>三个标的</td></tr>',
+          '<tr><td>五策略等分</td><td>下列五种策略各 16%</td><td>各自默认值</td><td>三个标的</td></tr>',
+          ...Object.entries(state.catalog).map(([k,v])=>`<tr><td>${esc(v.label)}</td><td>单策略 80%</td><td>${v.window}</td><td>${multi(k)?'三个标的':'BTC'}</td></tr>`)])}
+        <p class="sub">观察期按每种周期的根数计算，日线 120 根覆盖的时长与小时线不同。实际风险敞口可能低于预算。对照与研究表单相互独立，只使用本机缓存和当前交易规则快照。每组核验逐根重放、现金、成交、持仓及逐小时估值。</p>
+        <p class="sub">不同配置共用市场样本，同一配置的各段也可能相关。每段独立重置资金及风控，收益不能拼接。选中结果后可以载入研究表单，系统不会按历史排名自动调整账户。</p>
+      </section></div>`;
+    $('#matrixSettings').addEventListener('input',matrixScope);
+    matrixScope();
+    if(matrixCache) renderMatrix();
+  }
+  function matrixScope() {
+    const days=Number($('#matrixDays').value), windows=Number($('#matrixCount').value);
+    const end=$('#matrixEnd').valueAsNumber, from=end-days*windows*24*hour;
+    const first=Math.max(...Object.values(state.market).map(x=>x.start??Infinity));
+    const enough=Number.isFinite(end) && $('#matrixEnd').validity.valid && first<=from-168*24*hour;
+    const scope=$('#matrixScope');
+    scope.textContent=$('#matrixEnd').value?
+      date(from,10)+' — '+date(end,10)+' UTC　·　'+(21*windows)+' 组　·　含 168 天预热，共需 '+(days*windows+168)+' 天行情。'+
+      (enough?'逐组校验需要一些时间，可在本页等待。':'当前缓存未覆盖，请同步更多历史、缩短时段或修改终点。'):'请选择已收盘且有足够历史的终点。';
+    scope.classList.toggle('warn',!enough);
+    $('[data-action="sweep"]').disabled=!enough;
+    if(matrixCache && $('#matrixOutput')) {
+      const x=matrixCache.result;
+      $('#matrixOutput').hidden=days!==x.days || windows!==(x.count||1) || end!==x.end;
+    }
+    return {days,windows,end};
+  }
+  async function runMatrix() {
+    const input=matrixScope();
+    const raw=await task('matrix',input,'逐组计算与复核 '+input.windows*21+' 组固定配置');
+    const result=JSON.parse(raw);
+    matrixCache={raw,result,periods:result.windows||[result],selected:0};
+    if($('#matrixOutput')) { renderMatrix(); matrixScope(); }
+    toast('已完成跨周期核验，可下载结果或载入参数继续研究');
+  }
+  function renderMatrix() {
+    const {periods,result}=matrixCache, all=periods.flatMap(x=>x.trials);
+    const wins=all.filter(x=>x.metrics.total>0).length, losses=all.filter(x=>x.metrics.total<0).length;
+    const first=periods[0].trials, n=first.length/3;
+    const cell=i=>{
+      const t=first[i], s=result.summaries?.[i], value=s?s.median:t.metrics.total;
+      const list=periods.map(p=>p.trials[i].metrics.total);
+      const tip=esc(matrixName(t.name)+' · '+tfName(t.config.hours)+' · '+pct(value,true));
+      return `<button class="mx-cell" title="${tip}" aria-label="${tip}" data-action="selectMatrix" data-index="${i}" aria-pressed="false">
+        <b class="mono ${color(value)}">${pct(value,true)}</b>
+        ${s?`<span class="mx-track" aria-hidden="true">${list.map(v=>`<i class="${color(v)}"></i>`).join('')}</span>
+          <small>${s.wins} 盈 · ${s.losses} 亏</small>`:`<small>${t.metrics.sells} 笔卖出</small>`}
+      </button>`;
+    };
+    $('#matrixOutput').innerHTML=`<section class="panel">
+      ${heading(date(result.start,10)+' — '+date(result.end,10),action('saveMatrix','下载对照 JSON','compact quiet'))}
+      <div class="stats">${stat('通过复核',all.length+' 组',result.days+' 天 × '+periods.length+' 段')}
+        ${stat('盈利 / 亏损 / 持平',wins+' / '+losses+' / '+(all.length-wins-losses),'独立初始资金')}
+        ${stat('期末已停机',all.filter(t=>t.status==='stopped').length+' 组','组合已清空','warn')}
+        ${stat('卖出不足 30 笔',all.filter(t=>t.metrics.smallSample).length+' 组','留意样本量','warn')}</div>
+    </section>
+    <div class="mx-layout">
+      <section class="panel mx-main">${heading(periods.length>1?'各段收益中位数':'区间净收益',pill('点击数值查看明细'))}
+        <div class="mx-grid"><span>配置</span>${[1,4,24].map(h=>`<span>${tfName(h)}</span>`).join('')}
+          ${first.slice(0,n).map((t,i)=>`<strong>${esc(matrixName(t.name))}</strong>${cell(i)}${cell(n+i)}${cell(2*n+i)}`).join('')}
+        </div>
+        <p class="sub">${periods.length>1?'色块从左至右依时间排列，绿色盈利、橙色亏损、灰色持平。':''}已扣模拟费用与滑点，期末按收盘估值。</p>
+      </section>
+      <section class="panel" id="matrixDetail" aria-live="polite"></section>
+    </div>`;
+    renderMatrixSelection();
+  }
+  function renderMatrixSelection() {
+    const {periods,result,selected}=matrixCache, group=periods.map(p=>p.trials[selected]);
+    const t=group[0], s=result.summaries?.[selected];
+    for(const btn of $$('.mx-cell')) btn.setAttribute('aria-pressed',String(Number(btn.dataset.index)===selected));
+    const rows=group.map((r,i)=>`<tr><td>${date(periods[i].start,10)}</td>${gain(r.metrics.total)}
+      ${ncell(pct(r.intrabar.hourly.drawdown))}${ncell(r.metrics.sells,r.metrics.smallSample?'warn':'')}
+      <td>${esc(statuses[r.status])}</td><td>${action('matrixPlan','载入','compact quiet',`data-index="${i}" aria-label="载入 ${date(periods[i].start,10)} 参数"`)}</td></tr>`);
+    $('#matrixDetail').innerHTML=`${heading(esc(matrixName(t.name))+'　/　'+tfName(t.config.hours),pill('预算 80%'))}
+      <div class="stats three">${stat('最差收益',pct(s?.low??t.metrics.total,true))}
+        ${stat('最好收益',pct(s?.high??t.metrics.total,true))}
+        ${stat('期末停机',(s?.stopped??Number(t.status==='stopped'))+' / '+periods.length)}</div>
+      ${table(['起点 UTC','>净收益','>小时回撤','>卖出','期末','参数'],rows)}
+      <p class="sub">回撤按每小时收盘重新估值。黄色为卖出不足 30 笔。载入后可在研究页重新运行相同参数，查看交易流水和保护记录。</p>
+      <details><summary>对比收盘、逐小时及压力回撤</summary>
+        ${table(['起点 UTC','>策略收盘','>逐小时','>高低点压力','>平均持仓'],group.map((r,i)=>`<tr>
+          <td>${date(periods[i].start,10)}</td>${ncell(pct(r.metrics.maxDD))}${ncell(pct(r.intrabar.hourly.drawdown))}
+          ${ncell(pct(r.intrabar.stress.drawdown))}${ncell(pct(r.metrics.avgExposure))}</tr>`))}
+        <p class="sub">压力情景假设各币每小时同步先到最高再到最低。仅对已有持仓估值，实际先后次序未知，没有重新模拟交易。</p>
+      </details>`;
+  }
   function lab(id) {
     if(!draft || (id && id!==draft.preset)) draft={...blankDraft(id),preset:id};
     const c=draft.config;
@@ -167,7 +276,7 @@
     const rows=priority.map(k=>[k,state.catalog[k]]);
     const when=t=>t?date(t).replace(' ','T'):'';
     page.innerHTML=hero('02　/　RESEARCH','策略研究','按已收盘 K 线决策，最快在下一根开盘模拟成交。所有账户仅使用独立的模拟资金。',
-      action('reset','恢复默认','quiet')+(state.reports.length?`<a href="#report/${state.reports[0].id}" class="btn">最近报告 ↗</a>`:''))+
+      '<a href="#matrix" class="btn">跨周期对照</a>'+action('reset','恢复默认','quiet')+(state.reports.length?`<a href="#report/${state.reports[0].id}" class="btn">最近报告 ↗</a>`:''))+
     `<form class="layout" id="builder" autocomplete="off">
       <div class="stack">
         <section class="panel">
@@ -355,6 +464,36 @@
       </details></section>`;
   }
 
+  function intrabarPanel(d) {
+    if(!d.samplesHash || !d.periodHash) return '';
+    return `<section class="panel" id="intrabarPanel">
+      ${heading('盘中回撤检查',action('intrabar','按小时检查','compact'))}
+      <p class="subtle">用每笔模拟成交后的实际数量和现金按小时重新估值。${d.config.hours===1?'当前策略已按小时收盘计价，另可检查小时内的高低点压力。':'检查策略两次收盘之间曾经出现的回撤。'}不会重做交易或改变原报告。</p>
+      <div id="intrabarResults" aria-live="polite"></div></section>`;
+  }
+  async function runIntrabar() {
+    const current=report;
+    const raw=await task('intrabar',{id:current.id},'按逐小时行情核对持仓回撤');
+    if(report!==current || !$('#intrabarResults')) return;
+    const p=JSON.parse(raw);
+    const display=(key,label)=>{
+      const v=p[key], hit=v.drawdown>=current.config.drawdown/100;
+      return `<tr><td>${label}</td>${ncell(pct(v.drawdown,false,3),hit?'warn':'')}
+        <td>${v.drawdown?(v.peakTime==null?'期初本金':date(v.peakTime)):'—'}</td>
+        <td>${date(v.troughTime)}</td>${ncell(v.drawdown?num(v.peak):'—')}${ncell(v.drawdown?num(v.trough):'—')}</tr>`;
+    };
+    const change=(p.hourly.drawdown-p.strategy.drawdown)*100;
+    $('#intrabarResults').innerHTML=`<hr class="sep">
+      <div class="between heading"><p class="subtle">${num(p.count,0)} 个小时　·　${num(p.investedHours,0)} 小时有持仓</p>
+        ${action('saveIntrabar','下载核验 JSON','quiet compact')}</div>
+      ${table(['估值口径','>最大回撤','峰值 UTC','谷值 UTC','>峰值权益','>谷值权益'],[
+        display('strategy',p.hours+'H 策略收盘'),display('hourly','逐小时收盘'),display('stress','同步高低点假设')])}
+      <p class="note">${change>.0005?'逐小时收盘回撤比策略收盘多 '+num(change,3)+' 个百分点。':'逐小时和策略收盘的最大回撤一致或差距小于 0.001 个百分点。'}回撤达到设定值 ${pct(current.config.drawdown/100)} 的情形用黄色标出，仅供对照。</p>
+      ${p.sealed?'':'<p class="alert">旧报告仅能校验聚合行情，无法确认每小时原始数据是否有变化。</p>'}
+      <p class="sub">压力情景假设同一小时内所有持仓先同时达到各自最高价，再同时达到最低价。时间列按该小时起点显示。市场未必按此顺序变动，币种间也可能不同步。没有重新执行止损，不能据此判断实际触发时间或能否成交。</p>`;
+    repriced={value:p,raw};
+    toast('');
+  }
   function allocation(d) {
     const m=d.metrics;
     if(!m.attribution) return '';
@@ -499,7 +638,7 @@
     report=d;
     page.innerHTML=hero('02　/　STUDY REPORT',d.title,date(d.start)+' → '+date(d.end)+' UTC　·　期末按收盘估值',
       `<a href="#lab" class="btn">研究设置</a>${action('reproduce','核对复现')}${action('reuse','复制参数','primary')}`)+
-      `<div class="layout"><div class="stack"><div id="repro" class="note" hidden></div>${overview(d)}${references(d)}${periodPanel(d)}${allocation(d)}${robustness(d)}${manifest(d)}${journal(d)}</div>
+      `<div class="layout"><div class="stack"><div id="repro" class="note" hidden></div>${overview(d)}${intrabarPanel(d)}${references(d)}${periodPanel(d)}${allocation(d)}${robustness(d)}${manifest(d)}${journal(d)}</div>
         <aside class="stack">${archives(id)}<div class="note">回测包含模拟成本，交易所精度采用单次快照。极端行情、排队和实际网络延迟可能改变结果。</div></aside></div>`;
     plots.display(d.curve,true,d.config.capital);
   }
@@ -714,15 +853,16 @@
       if(!redraw) return;
     }
     for(const a of $$('#nav a')) {
-      const on=a.hash==='#'+(name==='report'?'lab':name);
+      const on=a.hash==='#'+(['report','matrix'].includes(name)?'lab':name);
       a.classList.toggle('active',on); if(on) a.setAttribute('aria-current','page'); else a.removeAttribute('aria-current');
     }
     const diff=pageKey!==nextKey;
     pageKey=nextKey;
-    plots.clear(); account=null; report=null; measured=null;
+    plots.clear(); account=null; report=null; measured=null; repriced=null;
     if(diff) { page.innerHTML=empty('正在读取…',''); window.scrollTo(0,0); }
     if(name==='market') await marketView(gen);
     else if(name==='lab') lab(id);
+    else if(name==='matrix') matrixView();
     else if(name==='ai') observation();
     else if(name==='report'&&id) await reportView(id,gen);
     else if(name==='report') lab();
@@ -822,6 +962,23 @@
       return;
     }
     if(key==='contrast') { await contrast(); return; }
+    if(key==='sweep') { await runMatrix(); return; }
+    if(key==='saveMatrix'&&matrixCache) { saveJson(matrixCache.result,'matrix',matrixCache.raw); return; }
+    if(key==='selectMatrix'&&matrixCache) {
+      matrixCache.selected=Number(button.dataset.index);
+      renderMatrixSelection();
+      if(innerWidth<=1180) $('#matrixDetail').scrollIntoView({block:'start'});
+      return;
+    }
+    if(key==='matrixPlan'&&matrixCache) {
+      const part=matrixCache.periods[Number(button.dataset.index)], trial=part.trials[matrixCache.selected];
+      const title=matrixName(trial.name)+' · '+tfName(trial.config.hours)+' · '+date(part.start,10);
+      if(!await confirmAction('将这组参数载入策略研究？',title+'。会替换当前表单和日期，保留已有报告与账户。请在研究页检查后手动运行。')) return;
+      draft={config:structuredClone(trial.config),name:title,start:part.start,end:part.end,stress:false};
+      location.hash='lab'; return;
+    }
+    if(key==='intrabar') { await runIntrabar(); return; }
+    if(key==='saveIntrabar'&&repriced) { saveJson(repriced.value,'intrabar',repriced.raw); return; }
     if(key==='windows') { await runWindows(); return; }
     if(key==='saveWindows'&&measured) { saveJson(measured.value,'windows',measured.raw); return; }
     if(key==='reproduce') {

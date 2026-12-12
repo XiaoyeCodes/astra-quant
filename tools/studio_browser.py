@@ -179,6 +179,18 @@ def check(browser,url,runtime,args):
         click("reproduce")
         page.locator("#repro:not([hidden])").wait_for(timeout=120000)
         assert "复现通过" in page.locator("#repro").inner_text()
+        click("intrabar")
+        show('#intrabarResults:has-text("同步高低点假设")')
+        with page.expect_download() as evidence:
+            click("saveIntrabar")
+        marks=json.loads(evidence.value.path().read_text(encoding="utf8"))
+        fingerprint=marks.pop("checksum")
+        assert fingerprint==digest(marks) and marks["count"]==720
+        assert marks["sealed"] and marks["historyHash"]==first["periodHash"]
+        assert marks["hourly"]==marks["strategy"]
+        assert marks["stress"]["drawdown"]>=marks["hourly"]["drawdown"]
+        if args.screens:
+            page.locator("#intrabarPanel").screenshot(path=str(args.screens/"intrabar.png"))
         with page.expect_download() as equity:
             page.locator('a[download][href*="format=equity"]').click()
         assert equity.value.suggested_filename.endswith("equity.csv")
@@ -214,6 +226,11 @@ def check(browser,url,runtime,args):
             page.locator("#windowPanel").screenshot(path=str(args.screens/"windows.png"))
         page.set_viewport_size({"width":390,"height":844})
         assert page.evaluate("document.documentElement.scrollWidth-innerWidth")<=1
+        click("intrabar")
+        show('#intrabarResults:has-text("同步高低点假设")')
+        assert page.evaluate("document.documentElement.scrollWidth-innerWidth")<=1
+        if args.screens:
+            page.locator("#intrabarPanel").screenshot(path=str(args.screens/"mobile-intrabar.png"))
         page.select_option("#windowOther","")
         assert page.locator("#windowResults").inner_text()==""
         click("windows")
@@ -272,6 +289,61 @@ def check(browser,url,runtime,args):
         for name,selector in [("market","#plot"),("lab","#builder"),("books","#log"),("risk","#log"),("ai",".dash")]:
             goto(name,selector)
             capture("mobile-"+name)
+        goto("lab","#builder")
+        page.locator('a[href="#matrix"]').first.click()
+        show('#matrixScope')
+        capture("matrix-empty")
+        if page.locator('[data-action="sweep"]').is_disabled():
+            assert "未覆盖" in page.locator("#matrixScope").inner_text()
+        else:
+            page.set_viewport_size({"width":1536,"height":1000})
+            page.select_option("#matrixCount","9")
+            if page.locator('[data-action="sweep"]').is_disabled():
+                page.select_option("#matrixCount","1")
+            old=len(runtime.service.db.runs()),len(runtime.service.db.reports())
+            click("sweep")
+            page.locator(".mx-cell").first.wait_for(timeout=240000)
+            assert page.locator(".mx-cell").count()==21
+            assert old==(len(runtime.service.db.runs()),len(runtime.service.db.reports()))
+            click("selectMatrix",'[data-index="8"]')
+            show('#matrixDetail h2:has-text("五策略等分")')
+            page.locator("#notice").wait_for(state="hidden")
+            with page.expect_download() as matrix:
+                click("saveMatrix")
+            matrix_doc=json.loads(matrix.value.path().read_text(encoding="utf8"))
+            checksum=matrix_doc.pop("checksum")
+            assert digest(matrix_doc)==checksum
+            print("verified matrix",checksum,flush=True)
+            latest=matrix_doc["windows"][-1] if "windows" in matrix_doc else matrix_doc
+            reference=latest["trials"][8]
+            capture("matrix")
+            for width in (1180,961,720,390,360,320):
+                page.set_viewport_size({"width":width,"height":844})
+                assert page.evaluate("document.documentElement.scrollWidth-innerWidth")<=1,width
+                if width==390 and args.screens:
+                    page.locator(".mx-main").screenshot(path=str(args.screens/"mobile-matrix.png"))
+            page.set_viewport_size({"width":390,"height":844})
+            page.locator('[data-action="matrixPlan"]').last.click()
+            page.locator("#approve").click()
+            show('#builder')
+            assert page.locator('select[name="hours"]').input_value()=="4"
+            assert page.locator('input[name="book"]:checked').count()==5
+            assert page.locator('input[name="w_revert"]').input_value()=="16"
+            click("study")
+            show("#log")
+            rebuilt=runtime.service.db.report(page.url.rsplit("/",1)[-1])
+            assert rebuilt["config"]==reference["config"]
+            assert rebuilt["eventsHash"]==reference["eventsHash"]
+            assert rebuilt["samplesHash"]==reference["samplesHash"]
+            assert rebuilt["historyHash"]==reference["inputHash"]
+            assert rebuilt["hourlyHash"]==latest["periodHash"]
+            click("intrabar")
+            show('#intrabarResults:has-text("逐小时收盘")')
+            with page.expect_download() as detail:
+                click("saveIntrabar")
+            reviewed=json.loads(detail.value.path().read_text(encoding="utf8"))
+            assert all(reviewed[k]==v for k,v in reference["intrabar"].items())
+            assert len(runtime.service.db.runs())==old[0]
         assert not errors,errors
         for d in runtime.service.db.runs():
             assert runtime.service.verify(d["id"])["ok"]

@@ -144,6 +144,36 @@ def check(archive,screen):
                             assert copy[field]==chart[field],field
                         assert page.locator(f'#against option[value="{chart["id"]}"]').count()==1
                         print("browser reused preset: hashes, events and equity all equal",flush=True)
+                        page.locator('[data-action="intrabar"]').click()
+                        page.locator('#intrabarResults tbody').wait_for(timeout=120000)
+                        with page.expect_download() as detail:
+                            page.locator('[data-action="saveIntrabar"]').click()
+                        checked=json.loads(detail.value.path().read_bytes())
+                        verify_export(checked)
+                        assert checked["strategy"]["drawdown"]==copy["metrics"]["maxDD"]
+                        assert checked["historyHash"]==copy["periodHash"] and checked["sealed"]
+                        page.locator("nav a[href='#lab']").click()
+                        page.locator("a[href='#matrix']").first.click()
+                        page.locator("#matrixCount").wait_for()
+                        page.select_option("#matrixCount","9")
+                        if page.locator('[data-action="sweep"]').is_enabled():
+                            page.locator('[data-action="sweep"]').click()
+                            page.locator(".mx-cell").first.wait_for(timeout=300000)
+                            assert page.locator(".mx-cell").count()==21
+                            with page.expect_download() as exported:
+                                page.locator('[data-action="saveMatrix"]').click()
+                            studies=json.loads(exported.value.path().read_bytes())
+                            tag=studies["checksum"]
+                            verify_export(studies)
+                            assert studies["count"]==9 and len(studies["summaries"])==21
+                            for window in studies["windows"]:
+                                verify_export(window)
+                                assert len(window["trials"])==21 and all(
+                                    t["prefixPassed"] and t["reconciled"] for t in window["trials"])
+                            assert not api("status")["runs"]
+                            print("portable: verified 189 cases",tag,flush=True)
+                            page.locator("#notice").wait_for(state="hidden")
+                            page.locator(".mx-layout").screenshot(path=screen/"portable-matrix.png")
                     browser.close()
                     assert not errors,errors
             for study in status["reports"]:

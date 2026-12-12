@@ -64,6 +64,40 @@ class StudioHTTP(unittest.TestCase):
         self.assertEqual(len(self.rt.service.db.reports()),1)
         self.assertFalse(self.rt.service.db.runs())
 
+    def test_intrabar_verifies_original_marks_without_an_account(self):
+        service=self.rt.service
+        key=service.study(single())
+        snapshot=service.db.report(key)
+        job=self.submit("intrabar",{"id":key})["job"]
+        result=self.wait(job)
+        self.assertTrue(result["sealed"])
+        self.assertEqual(result["historyHash"],snapshot["periodHash"])
+        self.assertEqual(result["strategy"],result["hourly"])
+        self.assertEqual(result["strategy"]["drawdown"],snapshot["metrics"]["maxDD"])
+        self.assertGreaterEqual(result["stress"]["drawdown"],result["hourly"]["drawdown"])
+        exported=self.c.get(self.url+"job",params={"id":job,"view":"file"}).json()["value"]
+        self.assertEqual(json.loads(exported),result)
+        self.assertEqual(service.db.report(key),snapshot)
+        self.assertFalse(service.db.runs())
+
+    def test_matrix_returns_verified_data_but_cannot_start_or_change_books(self):
+        service=self.rt.service
+        m=service.market
+        end=boundary()//(24*HOUR)*(24*HOUR)
+        for s,rows in fixture(171*24,end//HOUR-171*24).items():
+            atomic(m.path(s),rows)
+        params=dict(days=2,windows=1,end=end)
+        self.submit("matrix",dict(params,mode="paper"),400)
+        job=self.submit("matrix",params)["job"]
+        result=self.wait(job)
+        self.assertEqual(len(result["trials"]),21)
+        self.assertEqual(result["end"],end)
+        self.assertFalse(service.db.runs())
+        self.assertFalse(service.db.reports())
+        exported=self.c.get(self.url+"job",params={"id":job,"view":"file"}).json()["value"]
+        self.assertEqual(json.loads(exported),result)
+        self.assertNotIn("value",self.c.get(self.url+"status").json()["jobs"][-1])
+
     def test_plan_roundtrip_is_inert_and_preserves_order(self):
         status=self.c.get(self.url+"status").json()
         c=status["defaults"]

@@ -156,6 +156,37 @@ tbody td:last-child,th:last-child{padding-right:4px}
 .log th{position:sticky;top:0;z-index:1}
 .form-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:15px 16px}
 .form-grid.two{grid-template-columns:repeat(2,minmax(0,1fr))}
+.mx-form{grid-template-columns:1fr 1fr 1.35fr minmax(140px,.85fr);align-items:end}
+.mx-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.12fr);gap:var(--gap);align-items:start}
+.mx-grid{display:grid;grid-template-columns:minmax(85px,1fr) repeat(3,minmax(0,1fr));align-items:center;gap:8px}
+.mx-grid>span{font-size:12px;color:var(--secondary);text-align:center;padding:4px 0}
+.mx-grid>span:first-child{text-align:left}
+.mx-grid>strong{font-size:13px;font-weight:500}
+.mx-grid button.mx-cell{width:100%;min-height:62px;display:grid;grid-template-columns:minmax(0,1fr);justify-items:center;gap:6px;background:#0d1924;border:1px solid var(--soft);padding:10px 5px}
+.mx-cell .mono{font-size:14px;line-height:1.25}
+.mx-cell small{font:11px/1.3 var(--mono),"Microsoft YaHei",sans-serif;white-space:nowrap}
+.mx-grid button.mx-cell:hover,.mx-grid button.mx-cell[aria-pressed=true]{border-color:var(--mint);background:#163039}
+.mx-track{display:flex;gap:2px;width:88%;max-width:120px}
+.mx-track i{height:5px;flex:1;background:currentColor;color:var(--muted);border-radius:1px}
+#matrixDetail{scroll-margin-top:24px}
+#matrixDetail .stat strong{font-size:19px}
+#matrixDetail .btn,#matrixDetail button{padding:4px 9px}
+#matrixSettings .sub,.mx-main .sub,#matrixMethod .sub,#matrixDetail .sub{margin-top:13px}
+#matrixMethod .tablewrap{margin-top:16px}
+#matrixOutput[hidden],#matrixOutput:empty{display:none}
+@media(max-width:1180px){.mx-layout{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:840px){#matrixSettings .mx-form{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:580px){
+  .mx-grid{grid-template-columns:76px repeat(3,minmax(0,1fr));gap:4px}
+  .mx-grid>strong{font-size:12px}.mx-grid button.mx-cell{padding:8px 1px}
+  .mx-cell .mono{font-size:11px}.mx-cell small{font-size:10px;white-space:normal}
+  #matrixSettings .mx-form>:nth-child(n+3){grid-column:span 2}
+  .mx-track{gap:1px}#matrixDetail .stat strong{font-size:16px}
+}
+@media(max-width:350px){
+  .mx-grid{grid-template-columns:67px repeat(3,minmax(0,1fr))}
+  .mx-grid>strong{font-size:11px}.mx-cell .mono{font-size:10px;letter-spacing:-.4px}
+}
 .window-form{margin-top:16px;align-items:end;grid-template-columns:minmax(130px,1fr) minmax(0,2.25fr) minmax(110px,1fr)}
 .window-form select{width:100%;max-width:100%;text-overflow:ellipsis}
 #windowResults:not(:empty){margin-top:22px}

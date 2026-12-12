@@ -383,6 +383,12 @@ class Market:
             bound = boundary()
             return align({s:self.read(s, bound) for s in symbols}, hours, start, end)
 
+    def snapshot(self, symbols, hours=1):
+        # Take both inputs under the same publication lock. A concurrent
+        # refresh cannot give a study the previous candles with new rules.
+        with self._read_lock:
+            return self.data(symbols,hours), self.instruments()
+
     def sync(self, days=90):
         if type(days) is not int or not 1 <= days <= 2000:
             raise DataError("同步区间必须在 1 到 2000 天之间")

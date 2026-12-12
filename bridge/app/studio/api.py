@@ -23,7 +23,7 @@ from starlette.staticfiles import StaticFiles
 from .. import llm
 from ..config import settings
 from ..security import LocalOnlyGuard
-from . import advisory, backup, demo, research, depth
+from . import advisory, backup, demo, research, depth, matrix
 from .engine import ENGINE
 from .instance import Lease, InUse
 from .ledger import Conflict, IntegrityError
@@ -252,7 +252,7 @@ class Runtime:
                 return await thread(self.chart,args.get("symbol"),int(args.get("hours","1")),int(args.get("n","180")))
             if p=="job" and key in self.jobs:
                 job=self.jobs[key]
-                if args.get("view")=="file" and job["kind"]=="windows" and job["state"]=="done":
+                if args.get("view")=="file" and job["kind"] in ("windows","intrabar","matrix") and job["state"]=="done":
                     # Keep numeric spellings intact in downloaded verification evidence.
                     return dict(job,value=encode(job["value"]))
                 return job
@@ -314,6 +314,12 @@ class Runtime:
                 return self.queue("reproduce",lambda:thread(svc.reproduce,key))
             if p=="windows":
                 return self.queue("windows",lambda:thread(svc.windows,key,b.get("days"),b.get("with")))
+            if p=="intrabar":
+                return self.queue("intrabar",lambda:thread(svc.intrabar,key))
+            if p=="matrix":
+                if set(b)!={"days","end","windows"}:
+                    raise ValueError("跨周期对照仅接受天数、终点和分段数")
+                return self.queue("matrix",lambda:thread(matrix.sweep,svc.market,b["end"],b["days"],b["windows"]))
             if p=="compare":
                 return self.queue("compare",lambda:thread(svc.compare,key))
             if p=="study":
