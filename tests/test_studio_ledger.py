@@ -12,6 +12,7 @@ from test_studio_engine import fixture, single, BTC
 from app.studio.market import Market, SYMBOLS, HOUR, DEFAULT_RULES, atomic, boundary, now_ms
 from app.studio.ledger import Ledger, Conflict, IntegrityError
 from app.studio.service import Service
+from app.studio.market import digest, encode
 from app.studio.research import simulate
 from app.studio.strategies import checked
 
@@ -121,6 +122,22 @@ class LedgerTests(unittest.TestCase):
         with self.s.db.transaction(True) as db:
             db.execute("UPDATE report_samples SET packed=X'00' WHERE report=?",(key,))
         with self.assertRaises(IntegrityError):
+            self.s.reproduce(key)
+
+    def test_old_chart_checked_against_exact_rerun(self):
+        key=self.s.study(single())
+        old=self.s.db.report(key)
+        old.pop("plotVersion")
+        old.pop("beforeFlat")
+        old["curve"]=self.s.db.full_curve(old)[::7]
+        def update():
+            with self.s.db.transaction(True) as db:
+                db.execute("UPDATE reports SET body=?, checksum=? WHERE id=?",(encode(old),digest(old),key))
+        update()
+        self.assertTrue(self.s.reproduce(key)["passed"])
+        old["curve"][4]["equity"]+=1
+        update()
+        with self.assertRaisesRegex(IntegrityError,"历史图表"):
             self.s.reproduce(key)
 
     def test_reproduction_rejects_different_history(self):

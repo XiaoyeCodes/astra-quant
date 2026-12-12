@@ -91,6 +91,18 @@ def check(archive,screen):
                     page.locator("#plot").wait_for()
                     page.screenshot(path=screen/"portable-report.png")
                     if len(status["reports"])>1:
+                        chart=api("report?id="+status["reports"][0]["id"])
+                        assert max(r["dd"] for r in chart["curve"])==chart["metrics"]["maxDD"]
+                        if chart["beforeFlat"]:
+                            page.locator('[data-scope="active"]').click()
+                            assert "显示截至" in page.locator("#windowNote").inner_text()
+                            assert chart["beforeFlat"][-1]["ts"]==chart["metrics"]["flatAt"]
+                        page.locator('[data-action="toggleBM"]').click()
+                        assert "基准" not in page.locator("#readout").inner_text()
+                        page.screenshot(path=screen/"portable-focus.png")
+                        if chart["beforeFlat"]:
+                            page.locator('[data-scope="all"]').click()
+                        page.locator('[data-action="toggleBM"]').click()
                         page.locator('[data-action="contrast"]').click()
                         page.locator('#comparison:has-text("根对齐")').wait_for()
                         page.locator("#benchmarks").screenshot(path=screen/"portable-comparison.png")

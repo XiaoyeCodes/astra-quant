@@ -11,7 +11,7 @@ from . import depth
 from .execution import reserved
 from .ledger import Ledger, IntegrityError, Conflict, safe_id
 from .market import HOUR, SYMBOLS, Market, DataError, boundary, digest, now_ms
-from .metrics import performance, sampled
+from .metrics import performance, sampled, before_flat
 from .research import buy_hold, simulate, report, evaluation
 from .replay import archive, compare as replay_compare, span_hash
 from .strategies import checked, warmup
@@ -165,6 +165,15 @@ class Service:
         rebuilt=report(trial,data,a,z)
         if "evaluation" in saved:
             rebuilt["evaluation"]=evaluation(c,data,saved["rules"],a,z)
+        # Older charts did not sample the benchmark or store exact drawdowns.
+        # Check every original plot point against the rerun as well as all full samples.
+        if "plotVersion" not in saved and "samplesHash" in saved:
+            all_rows={r["ts"]:r for r in trial.rows}
+            if not saved.get("curve") or any(all_rows.get(r["ts"])!=r
+                    for r in saved["curve"]+saved.get("beforeFlat",[])):
+                raise IntegrityError("历史图表数据与复现结果不一致")
+            for k in ("curve","beforeFlat","plotVersion"):
+                rebuilt.pop(k)
         checks={k:digest(saved.get(k))==digest(v) for k,v in rebuilt.items()}
         checks["events"]=saved["events"]==trial.events
         if "samplesHash" in saved:
@@ -357,7 +366,8 @@ class Service:
                 quotes=depth.summary(self.db,key,events,doc["revision"])
             except IntegrityError as exc:
                 quotes={"error":str(exc)}
-        return dict(**doc,metrics=metrics,events=events[-200:],curve=sampled(rows),
+        return dict(**doc,metrics=metrics,events=events[-200:],curve=sampled(rows,initial=c["capital"]),
+                    beforeFlat=before_flat(rows,metrics),
                     depth=quotes,
                     verification=proof,forward=self.progress(doc,proof),
                     issue=self.problems.get(key),lines=risk_lines(c,st),

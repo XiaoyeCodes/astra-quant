@@ -73,8 +73,10 @@ def embed(root,cache,files,wheel=False):
                     fp.write(z.read(item))
 
 
-def seed(source,root,days,full):
+def seed(source,root,days,full,study_end=None):
     """Copy validated public OHLCV only. Study identifiers and ledgers are created from scratch."""
+    if (Path(root)/"studio").exists():
+        raise ValueError("拒绝覆盖任何既有工作台目录")
     before=Market(source)
     market=Market(root)
     rules=before.instruments()
@@ -86,17 +88,20 @@ def seed(source,root,days,full):
     market.publish(series,rules)
     series=market.data(SYMBOLS)
     times=series[SYMBOLS[0]]
-    end=times[-1].t+HOUR
+    last=times[-1].t+HOUR
+    end=last if study_end is None else study_end
+    if type(end) is not int or end%HOUR or end>last:
+        raise ValueError("研究截止时间须为缓存范围内的完整小时")
     available=(end-times[0].t)//(24*HOUR)
     if available<days+10:
         raise ValueError("公开缓存不足，请先执行 sync")
     service=Service(root,market)
     keys=[]
     if full:
-        keys.append(service.study({},"全历史 · 默认保护线与停机",None,end,False))
+        keys.append(service.study({},"长区间 · 默认保护线与停机",None,end,False))
         solo={"books":[dict(id="grid",weight=80,window=72,symbol=SYMBOLS[0])]}
-        keys.append(service.study(solo,f"最近 {days} 天 · BTC 分层仓位对照",end-days*24*HOUR,end,False))
-    keys.append(service.study({},f"最近 {days} 天 · 三策略稳健性",end-days*24*HOUR,end,True))
+        keys.append(service.study(solo,f"{days} 天 · BTC 分层仓位对照",end-days*24*HOUR,end,False))
+    keys.append(service.study({},f"{days} 天 · 三策略稳健性",end-days*24*HOUR,end,True))
     for key in keys:
         if not service.reproduce(key)["passed"]:
             raise RuntimeError("预置报告未通过复核")
@@ -107,7 +112,7 @@ def seed(source,root,days,full):
         for table in ("runs","events","samples","forecasts","demo_log","notes","journal","depth_samples"):
             if conn.execute("SELECT COUNT(*) FROM "+table).fetchone()[0]:
                 raise RuntimeError("临时发行账本应为空")
-    return dict(end=end,count=len(times),hash=digest(series),reports=keys)
+    return dict(end=last,studyEnd=end,count=len(times),hash=digest(series),reports=keys)
 
 
 def build(a):
@@ -131,15 +136,17 @@ def build(a):
                 dest.write_bytes(path.read_text(encoding="utf-8").replace("\n","\r\n").encode("ascii"))
             else:
                 shutil.copyfile(path,dest)
-        history=seed(a.data,root/"data",a.days,not a.smoke)
+        history=seed(a.data,root/"data",a.days,not a.smoke,a.study_end)
         stamp=datetime.fromtimestamp(history["end"]/1000,timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        anchor=datetime.fromtimestamp(history["studyEnd"]/1000,timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         (root/"快速开始.txt").write_text(
             "ASTRA 星枢  /  本地量化工作台  /  Windows x64\r\n\r\n"
             "请把整个压缩包解压到可写目录，再双击 start-studio.bat。\r\n"
             "浏览器会打开本机地址，默认端口 8090。如端口已占用，请查看启动窗口中的实际地址。\r\n"
             "退出请双击 stop-studio.bat。关闭浏览器不会停止服务。\r\n\r\n"
             f"内含 BTC、ETH、SOL 现货公开行情，截至 {stamp}。历史研究可离线使用。\r\n"
-            "研究页有示例报告。选择历史回放可以逐步查看成交与退出。前向模拟须先同步行情。\r\n"
+            f"研究页有固定至 {anchor} 的示例报告。历史回放可逐步查看成交与退出。\r\n"
+            "前向模拟需先同步行情。默认组合五年测试亏损且早期停机，详情见 docs/VALIDATION_V2.md。\r\n"
             "默认没有运行中的账户。工作台不能下真实订单。历史与模拟结果不保证未来收益。\r\n"
             "升级前在风险与日志中创建备份。不要把新版本直接解压到已使用的目录。\r\n"
             "操作与恢复见 docs/STUDIO.md。第三方运行库和字体许可随对应文件保留。\r\n",encoding="utf-8-sig",newline="")
@@ -175,6 +182,7 @@ if __name__=="__main__":
     p.add_argument("--downloads",required=True,type=Path,help="verified Python zip and studio-wheels/ directory")
     p.add_argument("--data",type=Path,default=ROOT/"data")
     p.add_argument("--days",type=int,default=180)
+    p.add_argument("--study-end",type=int,help="Freeze example studies at a UTC hour (Unix milliseconds)")
     p.add_argument("--out",type=Path,required=True)
     p.add_argument("--smoke",action="store_true")
     build(p.parse_args())

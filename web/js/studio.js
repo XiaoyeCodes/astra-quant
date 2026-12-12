@@ -299,7 +299,11 @@
       </div>${risk?`<p class="alert">首次触发保护　${first}</p>`:''}
       ${m.flatAt?`<p class="alert">账户清空于 ${date(m.flatAt)} UTC。其后 ${num(m.afterFlat,0)} 根未再交易，占全期 ${pct(m.afterFlat/Math.max(1,m.bars))}。</p>`:''}
       ${d.config.cooldown?`<p class="note">单次持仓止损清空后等待 ${d.config.cooldown} 根。已进入冷却 ${m.cooldowns} 次，到期重新评估 ${m.unlocked} 次。</p>`:''}
-      ${d.curve.length?`<hr class="sep"><div class="row heading"><h2>权益走势</h2><div class="actions"><span class="legend up">组合</span><span class="legend blue">${sym(d.benchmark)} 买入持有</span><span class="legend down">回撤</span></div></div>${chart(true)}
+      ${d.curve.length?`<hr class="sep"><div class="row heading"><h2>权益走势</h2><div class="actions"><span class="legend up">组合</span><span id="bmLegend" class="legend blue">${sym(d.benchmark)} 买入持有</span><span class="legend down">回撤</span></div></div>
+        <div class="between graph-controls"><div class="actions">
+          ${d.beforeFlat?.length?`<div class="segments">${action('graph','完整区间','active','data-scope="all" aria-pressed="true"')}${action('graph','仅看清空前','','data-scope="active" aria-pressed="false"')}</div>`:''}
+          ${action('toggleBM','隐藏基准','compact quiet','aria-pressed="false"')}
+        </div><small id="windowNote">统计口径为完整区间</small></div>${chart(true)}
         <p class="muted">图表按时间抽样，指标使用完整序列。基准按${d.mode==='paper'?'启动前最近收盘':'首根开盘'}买入并扣除入场成本，期末按市值计算，未强制清仓。</p>`:empty('等待第一个收盘','推进回放或等待前向模拟的下一根收盘线。')}
     </section>
     <section class="panel">${heading('绩效与交易成本',m.smallSample?pill('卖出不足 30 笔 · 样本偏少','warn'):pill('卖出 '+m.sells+' 笔'))}
@@ -704,6 +708,20 @@
       draft={config:structuredClone(d.config),name:d.name||d.title,stress:Boolean(d.evaluation),
         start:d.mode==='paper'?null:d.start,end:d.mode==='paper'?null:d.end};
       location.hash='lab'; return;
+    }
+    if(key==='graph'||key==='toggleBM') {
+      const doc=report||account, toggle=$('[data-action="toggleBM"]');
+      if(key==='graph') for(const b of $$('[data-action="graph"]')) {
+        b.classList.toggle('active',b===button); b.setAttribute('aria-pressed',String(b===button));
+      }
+      const focus=$('[data-action="graph"].active')?.dataset.scope==='active';
+      if(key==='toggleBM') toggle.setAttribute('aria-pressed',String(toggle.getAttribute('aria-pressed')!=='true'));
+      const hidden=toggle.getAttribute('aria-pressed')==='true';
+      toggle.textContent=hidden?'显示基准':'隐藏基准'; $('#bmLegend').hidden=hidden;
+      const points=focus?doc.beforeFlat:doc.curve;
+      $('#windowNote').textContent=focus?'显示截至 '+date(points.at(-1).ts)+' UTC，统计仍按完整区间':'统计口径为完整区间';
+      plots.display(points,true,doc.config.capital,!hidden);
+      return;
     }
     if(key==='contrast') { await contrast(); return; }
     if(key==='reproduce') {

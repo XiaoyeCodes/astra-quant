@@ -7,7 +7,7 @@ import json
 
 from .engine import Portfolio, ENGINE
 from .market import HOUR, DEFAULT_RULES, digest, encode
-from .metrics import bootstrap, performance, sampled, corr, max_dd, returns
+from .metrics import bootstrap, performance, sampled, corr, max_dd, returns, before_flat
 from .strategies import checked, warmup
 
 
@@ -101,9 +101,11 @@ def report(result, data, start, end):
     return dict(version=ENGINE, config=c, rules=engine.rules, metrics=perf, benchmark=result.benchmark,
                 periodHash=period,comparisonGroup=comparison_group(c,engine.rules,period),
                 passive=passive(c,data,start,end,result.benchmark),
+                beforeFlat=before_flat(result.rows,perf),
                 start=result.rows[0]["ts"]-HOUR*c["hours"], end=result.rows[-1]["ts"],
                 historyHash=digest(watch), settingsHash=digest([ENGINE,c,engine.rules]),
-                eventsHash=digest(result.events), curve=sampled(result.rows),
+                eventsHash=digest(result.events), plotVersion=2,
+                curve=sampled(result.rows,initial=c["capital"]),
                 terminal=engine.state, monteCarlo=bootstrap(result.rows,c["capital"],c["hours"]))
 
 

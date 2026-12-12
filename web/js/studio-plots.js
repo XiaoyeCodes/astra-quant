@@ -23,14 +23,17 @@
       '<path d="'+path+'L86 32H0Z" fill="'+color+'" opacity=".06"/>' +
       '<path d="'+path+'" stroke="'+color+'" stroke-width="1.5" stroke-linejoin="round"/></svg>';
   }
-  function display(rows, equity = false, initial = 0) {
+  function display(rows, equity = false, initial = 0, withBenchmark = true) {
     clear();
     const el = document.querySelector('#plot'), label = document.querySelector('#readout');
     if (!el || !rows.length) return;
     const ctx = el.getContext('2d');
     const times = rows.map(r => equity ? r.ts : r[0]), n = rows.length;
     let high = initial;
-    const dd = equity ? rows.map(r => { high = Math.max(high, r.equity); return high ? 1-r.equity/high : 0; }) : [];
+    const dd = equity ? rows.map(r => {
+      high = Math.max(high, r.equity);
+      return r.dd ?? (high ? 1-r.equity/high : 0);
+    }) : [];
     let index = -1, width = 0, height = 0, toX;
     function line(x, y, end, bottom, color, dash = []) {
       ctx.beginPath(); ctx.setLineDash(dash); ctx.lineWidth = 1; ctx.strokeStyle = color;
@@ -48,8 +51,8 @@
       const size = (right-left)/n;
       const pos = i => left + size*(i+.5);
       toX = equity && n > 1 ? i => left + 4 + (right-left-9)*(times[i]-times[0])/(times[n-1]-times[0]) : pos;
-      const lo = Math.min(...rows.map(r => equity ? Math.min(r.equity,r.benchmark) : r[3]));
-      const hi = Math.max(...rows.map(r => equity ? Math.max(r.equity,r.benchmark) : r[2]));
+      const lo = Math.min(...rows.map(r => equity ? (withBenchmark?Math.min(r.equity,r.benchmark):r.equity) : r[3]));
+      const hi = Math.max(...rows.map(r => equity ? (withBenchmark?Math.max(r.equity,r.benchmark):r.equity) : r[2]));
       const pad = Math.max((hi-lo)*.09, hi*.0001, .001);
       const span = hi-lo+2*pad;
       const y = v => top+(bottom-top)*(hi+pad-v)/span;
@@ -67,7 +70,9 @@
       for (let j = 0; j < columns; j++) {
         const i = Math.round((n-1)*(j+.37)/columns);
         if (i === 0 && j) continue;
-        const x = Math.round(toX(i))+.5, dt = day(times[i]);
+        const fraction=(j+.37)/columns;
+        const x = Math.round(equity&&n>1?left+4+(right-left-9)*fraction:toX(i))+.5;
+        const dt=day(equity?times[0]+(times[n-1]-times[0])*fraction:times[i]);
         line(x,top,x,end,'#1b2833');
         txt(multi ? dt.slice(0,7) : dt.slice(5,10) + (n>1 && times[n-1]-times[0]<columns*86400000 ? ' '+dt.slice(11,13)+'h':''),
           clamp(x,31,right-27),h-9,silver,'center');
@@ -99,7 +104,7 @@
           ctx.lineTo(toX(n-1),base); ctx.lineTo(toX(0),base); ctx.closePath();
           ctx.fillStyle=color; ctx.globalAlpha=fillAlpha; ctx.fill(); ctx.globalAlpha=1;
         }
-        curve(rows.map(r=>y(r.benchmark)),accent,1.6,bottom,.018);
+        if(withBenchmark) curve(rows.map(r=>y(r.benchmark)),accent,1.6,bottom,.018);
         curve(rows.map(r=>y(r.equity)),green,2,bottom,.06);
         const worst = Math.max(.0001,...dd);
         line(left,volTop,right,volTop,'#283643');
@@ -114,7 +119,7 @@
         ctx.fillStyle='#e7efef'; ctx.beginPath(); ctx.arc(x,yy,3,0,2*Math.PI); ctx.fill();
       }
       label.textContent = day(times[i]) + ' UTC　' + (equity
-        ? '组合 '+numeric(r.equity)+'　基准 '+numeric(r.benchmark)+'　回撤 '+numeric(dd[i]*100)+'%　仓位 '+numeric(r.gross*100,1)+'%'
+        ? '组合 '+numeric(r.equity)+(withBenchmark?'　基准 '+numeric(r.benchmark):'')+'　回撤 '+numeric(dd[i]*100)+'%　仓位 '+numeric(r.gross*100,1)+'%'
         : ['开','高','低','收','量'].map((t,j)=>t+' '+numeric(r[j+1])).join('　'));
     }
     const resize = () => {

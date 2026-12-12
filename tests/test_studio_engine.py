@@ -13,6 +13,7 @@ from app.studio.execution import proof, reserved, totals
 from app.studio.ledger import reconcile, IntegrityError
 from app.studio.market import HOUR, SYMBOLS, Bar, aggregate, align, validate, DataError
 from app.studio.research import simulate, evaluation
+from app.studio.metrics import sampled, before_flat, max_dd
 from app.studio.strategies import checked
 
 BTC = SYMBOLS[0]
@@ -33,6 +34,37 @@ def fixture(n=320, start=0):
 
 def single():
     return checked(dict(books=[dict(id="trend", symbol=BTC, weight=100, window=12)]))
+
+
+class ChartTests(unittest.TestCase):
+    def test_downsampling_preserves_true_drawdown_and_both_series(self):
+        seq=[100,93,160,99,180,161,174,165]
+        rows=[dict(ts=i,equity=v,benchmark=b) for i,(v,b) in
+              enumerate(zip(seq,[100,97,95,91,82,202,20,150]))]
+        points=sampled(rows,7,initial=101.)
+        self.assertEqual([p["ts"] for p in points],[0,1,3,4,5,6,7])
+        self.assertEqual(max(p["dd"] for p in points),max_dd([101]+seq))
+        self.assertAlmostEqual(points[2]["dd"],1-99/160)
+        self.assertNotIn("dd",rows[0])
+
+    def test_focus_includes_flat_and_initial_loss(self):
+        rows=[dict(ts=i,equity=9,benchmark=11) for i in range(3)]
+        self.assertEqual(before_flat(rows,dict(afterFlat=0)),[])
+        points=before_flat(rows,dict(initial=10,afterFlat=2))
+        self.assertEqual(len(points),1)
+        self.assertAlmostEqual(points[0]["dd"],.1)
+        self.assertEqual(sampled([]),[])
+
+    def test_large_plot_sorted_bounded_and_exact(self):
+        seq=[100+20*math.sin(i/20)+math.cos(i/14) for i in range(43824)]
+        rows=[dict(ts=i,equity=v,benchmark=100+3*math.sin(i/12)) for i,v in enumerate(seq)]
+        points=sampled(rows,initial=100)
+        self.assertLessEqual(len(points),360)
+        self.assertEqual([p["ts"] for p in points],sorted(set(p["ts"] for p in points)))
+        self.assertEqual((points[0]["ts"],points[-1]["ts"]),(0,len(seq)-1))
+        self.assertEqual(max(p["dd"] for p in points),max_dd([100]+seq))
+        for func in (min,max):
+            self.assertEqual(func(p["benchmark"] for p in points),func(p["benchmark"] for p in rows))
 
 
 class TimelineTests(unittest.TestCase):

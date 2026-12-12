@@ -30,18 +30,40 @@ def corr(x,y):
         return None
 
 
-def sampled(rows, limit=360):
+def sampled(rows, limit=360, *, initial=0.):
+    # The worst drawdown can occur between an interval's low and high. Compute
+    # peaks on *all* account observations and keep the actual trough timestamp.
+    if limit < 7:
+        raise ValueError("采样至少需要 7 个点")
+    peak=initial
+
+    def annotate(row):
+        nonlocal peak
+        peak=max(peak,row["equity"])
+        return dict(row,dd=1-row["equity"]/peak if peak else 0.)
+
     if len(rows) <= limit:
-        return rows
-    # Include local troughs and peaks. Never omit the final point.
-    result = rows[:1]
-    stride = math.ceil((len(rows)-2)/((limit-2)//2))
+        return [annotate(r) for r in rows]
+    result = [annotate(rows[0])]
+    stride = math.ceil((len(rows)-2)/((limit-2)//5))
     for j in range(1,len(rows)-1,stride):
-        chunk = rows[j:min(j+stride,len(rows)-1)]
-        lo = min(chunk, key=lambda r:r["equity"])
-        hi = max(chunk, key=lambda r:r["equity"])
-        result.extend(sorted([lo,hi] if hi is not lo else [lo],key=lambda r:r["ts"]))
-    return result+rows[-1:]
+        chunk = [annotate(r) for r in rows[j:min(j+stride,len(rows)-1)]]
+        selected={}
+        for key in ("equity","benchmark"):
+            for func in (min,max):
+                point=func(chunk,key=lambda r:r[key])
+                selected[point["ts"]]=point
+        trough=max(chunk,key=lambda r:r["dd"])
+        selected[trough["ts"]]=trough
+        result.extend(selected[t] for t in sorted(selected))
+    return result+[annotate(rows[-1])]
+
+
+def before_flat(rows,metrics):
+    after=metrics.get("afterFlat",0)
+    if not 0<after<len(rows):
+        return []
+    return sampled(rows[:-after],initial=metrics["initial"])
 
 
 def attribution(c,rows,books):

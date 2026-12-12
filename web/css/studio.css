@@ -123,6 +123,12 @@ dd{font-family:var(--mono);text-align:right}
 .card .mark{font:12px var(--mono);color:var(--mint)}
 .note,.alert{color:var(--secondary);background:#0d1721;border:1px solid #223647;border-radius:7px;padding:13px 16px;font-size:13px;line-height:1.75}
 .alert{border-color:#57442f;background:#29241d;color:#f1c883}
+.alert+.alert,.alert+.note,.note+.alert{margin-top:10px}
+.graph-controls{gap:10px;flex-wrap:wrap;margin-bottom:14px}
+#comparison:not(:empty){margin-top:18px}
+#comparison .subtle{margin-block:10px}
+#weekly .subtle{margin-block:14px}
+#bmLegend[hidden]{display:none}
 .alert.bad{background:#2f2022;border-color:#68403b;color:#ffae99}
 .alert a,.note a{text-decoration:underline;text-underline-offset:3px}
 .empty{padding:42px 18px;text-align:center;display:grid;justify-items:center;gap:14px;color:var(--secondary)}
