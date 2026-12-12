@@ -1,5 +1,6 @@
 """Optional end-to-end browser test. The temporary server uses no external API or persistent accounts."""
 import argparse
+import json
 from contextlib import contextmanager
 from pathlib import Path
 import shutil
@@ -15,6 +16,7 @@ from playwright.sync_api import sync_playwright
 ROOT=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(ROOT/"bridge"),str(ROOT/"tests")]
 from app.studio.api import create_app
+from app.studio.strategies import default_config
 from app.studio.market import HOUR, DEFAULT_RULES, SYMBOLS, atomic, boundary, now_ms, Market
 from test_studio_engine import fixture
 
@@ -44,12 +46,65 @@ def serve(data):
             assert not thread.is_alive()
 
 
+def legacy_link(browser,url,args):
+    """Render the real v1 shell with the feed offline, then use its v2 entry."""
+    page=browser.new_page(viewport={"width":1536,"height":1000},reduced_motion="reduce")
+    errors=[]
+    page.on("pageerror",lambda e:errors.append(str(e)))
+    def local(route):
+        request=route.request
+        if request.method!="GET" or not request.url.startswith(url+"/"):
+            errors.append("unexpected legacy request")
+            return route.abort()
+        path=request.url[len(url):]
+        if path=="/legacy-check":
+            return route.fulfill(path=ROOT/"web"/"index.html",content_type="text/html; charset=utf-8")
+        if path=="/vendor/three.min.js":
+            return route.fulfill(path=ROOT/"web"/"vendor"/"three.min.js")
+        if path=="/api/health":
+            return route.fulfill(status=503,body="offline")
+        route.continue_()
+    page.route("**/*",local)
+    try:
+        page.set_default_timeout(15000)
+        page.goto(url+"/legacy-check")
+        page.evaluate("document.fonts.ready")
+        link=page.locator('.topbar a[href="/studio"]')
+        link.wait_for()
+        for w in (1536,1024,768,520,390,360,320):
+            page.set_viewport_size({"width":w,"height":844})
+            # Emergency controls may be enabled on v1 installations.
+            page.locator("#killBtn").evaluate("(e)=>{ e.hidden=false; }")
+            header=page.locator(".topbar")
+            gap=header.evaluate("e=>e.scrollWidth-e.clientWidth")
+            box=link.bounding_box()
+            print("v1 entry",w,gap,flush=True)
+            if args.screens and w in (1536,390,320):
+                header.screenshot(path=str(args.screens/f"v1-header-{w}.png"))
+            assert gap<=1 and 0<=box["x"] and box["x"]+box["width"]<=w,(w,box,gap)
+            assert page.locator("#homeMode").evaluate("e=>e.scrollWidth<=e.clientWidth+1")
+        link.click()
+        page.locator("#plot").wait_for()
+        assert page.url==url+"/studio" and not errors,errors
+    finally:
+        page.close()
+
+
 def check(browser,url,runtime,args):
     page=browser.new_page(viewport={"width":1536,"height":1000})
     page.set_default_timeout(15000)
     errors=[]
     page.on("pageerror",lambda e:errors.append(str(e)))
-    page.on("console",lambda msg: errors.append(msg.text) if msg.type=="error" else None)
+    rejected=[]
+    def console(msg):
+        if msg.type!="error":
+            return
+        # This run deliberately imports one modified file and requires HTTP 400.
+        if msg.location.get("url")==url+"/api/v2/read-plan" and "400" in msg.text and not rejected:
+            rejected.append(msg.text)
+        else:
+            errors.append(msg.text)
+    page.on("console",console)
     page.on("request",lambda req:errors.append("unexpected host") if not req.url.startswith(url+"/") else None)
 
     def click(action,extra=""):
@@ -88,9 +143,37 @@ def check(browser,url,runtime,args):
         page.locator('input[name="name"]').fill('组合 A <b>示例</b>')
         click("range",'[data-days="30"]')
         page.locator('input[name="stress"]').check()
+        with page.expect_download() as saved:
+            click("savePlan")
+        plan=saved.value.path()
+        assert saved.value.suggested_filename.startswith("astra-plan-")
+        original=json.loads(plan.read_text(encoding="utf8"))
+        assert original["plan"]["config"]==default_config()
+        click("reset")
+        show("#builder")
+        assert not page.locator('input[name="stress"]').is_checked()
+        with page.expect_file_chooser() as chosen:
+            click("loadPlan")
+        chosen.value.set_files(plan)
+        show("#confirm[open]")
+        page.locator("#approve").click()
+        page.locator('input[name="stress"]:checked').wait_for()
+        assert page.locator('input[name="name"]').input_value()=="组合 A <b>示例</b>"
+        assert runtime.service.db.runs()==[] and runtime.service.db.reports()==[]
+        edited=json.loads(plan.read_text(encoding="utf8"))
+        edited["plan"]["config"]["gross"]=99
+        with page.expect_response(url+"/api/v2/read-plan") as denied:
+            page.locator("#planFile").set_input_files(dict(name="invalid.json",mimeType="application/json",
+                                                       buffer=json.dumps(edited).encode()))
+        assert denied.value.status==400
+        show('#notice:has-text("校验不一致")')
+        assert page.locator('input[name="gross"]').input_value()=="80"
         click("study")
         page.locator("#log").wait_for(timeout=120000)
         assert "滚动训练" in page.locator("#page").inner_text()
+        first=runtime.service.db.report(page.url.rsplit("/",1)[-1])
+        assert first["config"]==default_config()
+        assert type(first["config"]["capital"]) is float
         assert "<b>示例</b>" in page.locator("h1").inner_text()
         assert "策略贡献" in page.locator("#page").inner_text()
         click("reproduce")
@@ -202,6 +285,7 @@ def main():
         with serve(data) as (url,runtime),sync_playwright() as pw:
             browser=pw.chromium.launch(channel=args.channel,headless=True)
             try:
+                legacy_link(browser,url,args)
                 check(browser,url,runtime,args)
             finally:
                 browser.close()

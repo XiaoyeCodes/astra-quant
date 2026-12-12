@@ -14,7 +14,7 @@ from app.studio.ledger import Ledger, Conflict, IntegrityError
 from app.studio.service import Service
 from app.studio.market import digest, encode
 from app.studio.research import simulate
-from app.studio.strategies import checked
+from app.studio.strategies import checked, default_config, new_config
 
 
 class LedgerTests(unittest.TestCase):
@@ -123,6 +123,26 @@ class LedgerTests(unittest.TestCase):
             db.execute("UPDATE report_samples SET packed=X'00' WHERE report=?",(key,))
         with self.assertRaises(IntegrityError):
             self.s.reproduce(key)
+
+    def test_browser_and_cli_share_report_fingerprints(self):
+        a=self.s.db.report(self.s.study({}))
+        b=self.s.db.report(self.s.study({"capital":10000,"slipBps":5.0,"cooldown":0}))
+        for field in ("settingsHash","comparisonGroup","samplesHash","eventsHash","metrics"):
+            self.assertEqual(a[field],b[field],field)
+        self.assertTrue(self.s.reproduce(b["id"])["passed"])
+        self.assertTrue(self.s.compare(self.key)["passed"])
+
+    def test_normalization_retains_fraction_and_declared_order(self):
+        a=default_config()
+        a["symbols"].reverse()
+        a["books"].reverse()
+        a["capital"]=10000.05
+        a["books"][1]["weight"]=23.125
+        self.assertEqual(a,new_config(a))
+        self.assertNotEqual(digest(a),digest(default_config()))
+        for bad in ({"delay":1.0},{"hours":4.0},{"capital":True},{"slipBps":1e20}):
+            with self.assertRaises(ValueError):
+                new_config(bad)
 
     def test_old_chart_checked_against_exact_rerun(self):
         key=self.s.study(single())

@@ -104,6 +104,24 @@ def checked(raw):
     return c
 
 
+def new_config(raw):
+    """Canonicalise new user requests only. Keep old identities valid on replay.
+
+    JS serialises 10000.0 as 10000, Python retains the trailing .0 in JSON.
+    Both describe the same amount of cash. Don't sort the declared books or
+    market symbols as that would change order priority and tie breaking.
+    """
+    c=checked(raw)
+    c["capital"]=float(c["capital"])
+    for name in LIMITS:
+        if name!="capital" and type(c[name]) is float and c[name].is_integer():
+            c[name]=int(c[name])
+    for book in c["books"]:
+        if type(book["weight"]) is float and book["weight"].is_integer():
+            book["weight"]=int(book["weight"])
+    return c
+
+
 def warmup(c):
     return max(b["window"] for b in c["books"]) + 1
 

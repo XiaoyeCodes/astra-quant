@@ -161,7 +161,10 @@
   }
   function lab(id) {
     if(!draft || (id && id!==draft.preset)) draft={...blankDraft(id),preset:id};
-    const c=draft.config, rows=Object.entries(state.catalog);
+    const c=draft.config;
+    const choices=[...new Set([...c.symbols,...Object.keys(state.market)])];
+    const priority=[...new Set([...c.books.map(b=>b.id),...Object.keys(state.catalog)])];
+    const rows=priority.map(k=>[k,state.catalog[k]]);
     const when=t=>t?date(t).replace(' ','T'):'';
     page.innerHTML=hero('02　/　RESEARCH','策略研究','按已收盘 K 线决策，最快在下一根开盘模拟成交。所有账户仅使用独立的模拟资金。',
       action('reset','恢复默认','quiet')+(state.reports.length?`<a href="#report/${state.reports[0].id}" class="btn">最近报告 ↗</a>`:''))+
@@ -176,7 +179,7 @@
           </div>
           <hr class="sep">
           <div class="between"><div><h3>交易标的</h3><p class="sub">以所选交易对共同覆盖的时间段为准。</p></div>
-            <div class="actions">${Object.keys(state.market).map(s=>`<label class="check sym"><input type="checkbox" name="symbols" value="${s}" ${c.symbols.includes(s)?'checked':''}>${sym(s)}</label>`).join('')}</div>
+            <div class="actions">${choices.map(s=>`<label class="check sym"><input type="checkbox" name="symbols" value="${s}" ${c.symbols.includes(s)?'checked':''}>${sym(s)}</label>`).join('')}</div>
           </div>
           <hr class="sep">
           <div class="between heading"><h3>回测与回放区间 <small>UTC · 结束时点不含在内</small></h3>
@@ -188,6 +191,7 @@
         </section>
         <section class="panel">
           ${heading('策略与资金分配','<small>每种策略一份独立账本</small>')}
+          <p class="sub">同一时刻的策略按下方顺序提出调仓目标，共用组合仓位上限。</p>
           ${rows.map(([k,item])=>{
             const b=c.books.find(x=>x.id===k);
             const single=multi(k)?'<label class="field">标的<select disabled><option>全选标的</option></select></label>':
@@ -215,11 +219,16 @@
           ${action('study','运行回测　→','primary wide')}
           <div class="split">${action('replay','历史回放','wide')}${action('paper','前向模拟','wide')}</div>
           <p class="muted">前向模拟使用后续公开行情，忽略历史起止时间。每次新建均独立计账。</p>
+          ${state.planFormat?`<hr class="sep">
+            <div class="split">${action('savePlan','保存方案','quiet wide')}${action('loadPlan','导入方案','quiet wide')}</div>
+            <input type="file" accept=".json,application/json" id="planFile" hidden>
+            <p class="muted">保存为本地 JSON 文件，仅含研究参数。留空的日期会随行情更新。导入后可以检查并修改，不会自动运行。</p>`:''}
         </section>${archives()}
       </aside>
     </form>`;
     const form=$('#builder');
     form.addEventListener('submit',ev=>ev.preventDefault());
+    $('#planFile')?.addEventListener('change',importPlan);
     form.addEventListener('input',recalculate);
     form.addEventListener('change',ev=>{
       if(ev.target.name==='hours') {
@@ -249,8 +258,9 @@
         selector.disabled=!check.checked;
       }
       for(const f of ['w_'+k,'n_'+k]) el[f].disabled=!check.checked;
+      const reference=draft.config.books.find(b=>b.id===k)?.symbol;
       if(check.checked) c.books.push({id:k,weight:Number(el['w_'+k].value),
-        symbol:selector?.value||symbols[0],window:Number(el['n_'+k].value)});
+        symbol:selector?.value||(symbols.includes(reference)?reference:symbols[0]),window:Number(el['n_'+k].value)});
     }
     for(const key of ['capital','hours',...Object.keys(costs),...Object.keys(limits)]) c[key]=Number(el[key].value);
     const weight=c.books.reduce((a,b)=>a+b.weight,0);
@@ -273,6 +283,33 @@
       ${c.cooldown?`<p class="sub warn">持仓止损后可再入场。清空后等待 ${num(c.cooldown,0)} 根，约 ${num(c.cooldown*c.hours,0)} 小时。</p>`:''}
       ${issue?`<p class="sub down">${issue}</p>`:''}${paperReady?'':'<p class="sub warn">前向模拟待同步最新行情和精度。</p>'}`;
     for(const k of ['study','replay','paper']) form.querySelector('[data-action="'+k+'"]').disabled=Boolean(issue) || !(k==='paper'?paperReady:range);
+  }
+
+  async function importPlan(event) {
+    const file=event.target.files?.[0], current=$('#builder');
+    event.target.value='';
+    if(!file || busy || !current) return;
+    busy=true; document.body.dataset.busy='true';
+    try {
+      if(file.size>16384) throw new Error('研究方案须为 16 KB 以内的 JSON 文件');
+      let raw;
+      try { raw=JSON.parse(await file.text()); }
+      catch { throw new Error('文件不是有效的 JSON 研究方案'); }
+      if(raw?.format!==state.planFormat || raw?.engine!==state.version) throw new Error('请选择本版本导出的研究方案');
+      const plan=await api('read-plan',raw);
+      if(current!==$('#builder')) return;
+      const c=plan.config;
+      const summary=c.books.map(b=>state.catalog[b.id].label+' '+num(b.weight,1)+'%').join('、');
+      const range=(plan.start?date(plan.start):'自动预热')+' — '+(plan.end?date(plan.end):'最新收盘');
+      if(!await confirmAction('替换此页的研究设置？',
+        (plan.name||'未命名')+'　'+num(c.capital)+' USDT，'+c.hours+' 小时线。'+summary+'。'+range+' UTC。'+
+        '仅载入草稿，不会启动回测或账户。')) return;
+      if(current!==$('#builder')) return;
+      draft=plan;
+      if(location.hash!=='#lab') location.hash='lab'; else lab();
+      toast('已载入方案，请检查配置和日期');
+    } catch(e) { toast(e.message,true); }
+    finally { busy=false; delete document.body.dataset.busy; }
   }
   const downloads = (id,type) => Object.entries({json:'完整 JSON',equity:'权益 CSV',csv:'事件 CSV'}).map(([f,label])=>
     `<a download class="btn compact" href="/api/v2/export?type=${type}&amp;id=${id}&amp;format=${f}">↓ ${label}</a>`).join('');
@@ -685,7 +722,8 @@
       form.elements.start.value=last&&days&&Number.isFinite(last)?date(last-days*24*hour).replace(' ','T'):'';
       form.elements.end.value=''; recalculate(); return;
     }
-    if(['study','replay','paper'].includes(key)) {
+    if(key==='loadPlan') { $('#planFile').click(); return; }
+    if(['study','replay','paper','savePlan'].includes(key)) {
       const form=$('#builder');
       for(const input of form.querySelectorAll('input:invalid')) {
         if(input.closest('details')) input.closest('details').open=true;
@@ -693,6 +731,16 @@
       if(!form.reportValidity()) return;
       recalculate();
       const {config,name,stress,start,end}=structuredClone(draft);
+      if(key==='savePlan') {
+        const plan=await api('save-plan',{config,name,start,end,stress});
+        const a=document.createElement('a');
+        a.download='astra-plan-'+plan.checksum.slice(0,12)+'.json';
+        a.href=URL.createObjectURL(new Blob([JSON.stringify(plan,null,2)],{type:'application/json'}));
+        document.body.append(a); a.click(); a.remove();
+        setTimeout(()=>URL.revokeObjectURL(a.href),5000);
+        toast('已生成研究方案文件');
+        return;
+      }
       if(key==='study') {
         const id=await task('study',{config,name,start,end,stress},stress?'正在执行回测和稳健性验证':'正在回测');
         toast('回测完成，报告已保存'); location.hash='report/'+id; return;

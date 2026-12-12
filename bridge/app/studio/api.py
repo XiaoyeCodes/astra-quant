@@ -28,7 +28,7 @@ from .engine import ENGINE
 from .instance import Lease, InUse
 from .ledger import Conflict, IntegrityError
 from .market import DataError, HOUR, Market, PublicFeed, SYMBOLS, DEFAULT_RULES, encode, now_ms
-from .service import Service, active
+from .service import PLAN_FORMAT, Service, active, read_plan, study_plan
 from .strategies import CATALOG, default_config
 
 LOG = logging.getLogger("astra.studio")
@@ -188,7 +188,7 @@ class Runtime:
             err="模拟交易所日志校验失败，请核对备份"
         if quarantine:
             err=f"{len(quarantine)} 个账户快照损坏，已隔离。请核对备份。"
-        return dict(version=ENGINE,live=False,legacy=self.legacy,auto=self.auto,now=now_ms(),
+        return dict(version=ENGINE,planFormat=PLAN_FORMAT,live=False,legacy=self.legacy,auto=self.auto,now=now_ms(),
                     quarantine=quarantine,demo=rehearsals,
                     started=self.started,lastSync=self.last_sync,lastPoll=self.last_poll,lastDepth=self.last_depth,error=err,
                     aiEnabled=self.ai,model=settings.llm_model if self.ai else None,
@@ -299,6 +299,10 @@ class Runtime:
             if not isinstance(b,dict) or any(k in b for k in ("live","secret","apiKey","leverage")):
                 raise ValueError("只接受模拟交易请求")
             key=b.get("id")
+            if p=="save-plan":
+                return study_plan(b)
+            if p=="read-plan":
+                return read_plan(b)
             if p=="sync":
                 return self.queue("sync",lambda:thread(self._sync,b.get("days",90)))
             if p=="reproduce":

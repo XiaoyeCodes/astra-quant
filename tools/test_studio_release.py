@@ -106,6 +106,18 @@ def check(archive,screen):
                         page.locator('[data-action="contrast"]').click()
                         page.locator('#comparison:has-text("根对齐")').wait_for()
                         page.locator("#benchmarks").screenshot(path=screen/"portable-comparison.png")
+                        page.get_by_role("button",name="复制参数",exact=True).click()
+                        page.locator('input[name="stress"]').uncheck()
+                        page.locator('input[name="name"]').fill("固定区间参数往返验收")
+                        page.locator('[data-action="study"]').click()
+                        page.locator("#log").wait_for(timeout=120000)
+                        copy=api("report?id="+page.url.rsplit("/",1)[-1])
+                        assert copy["id"]!=chart["id"]
+                        for field in ("config","settingsHash","eventsHash","periodHash","historyHash",
+                                      "comparisonGroup","metrics","curve","samplesHash"):
+                            assert copy[field]==chart[field],field
+                        assert page.locator(f'#against option[value="{chart["id"]}"]').count()==1
+                        print("browser reused preset: hashes, events and equity all equal",flush=True)
                     browser.close()
                     assert not errors,errors
             for study in status["reports"]:

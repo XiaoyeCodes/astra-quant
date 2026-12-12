@@ -21,7 +21,7 @@ sys.path.insert(0,str(ROOT/"bridge"))
 from app.studio.engine import ENGINE
 from app.studio.instance import Lease, InUse
 from app.studio.market import HOUR, Market, PublicFeed, atomic, now_ms
-from app.studio.service import Service
+from app.studio.service import Service, read_plan
 from app.studio.strategies import checked
 from app.studio import backup
 
@@ -164,13 +164,22 @@ def command(args):
             market=Market(root,PublicFeed(os.environ.get("BITGET_PROXY","")))
             print(json.dumps(market.sync(args.days),ensure_ascii=False,indent=2))
     elif args.command=="study":
-        c=checked(json.loads(args.config.read_text(encoding="utf-8-sig")) if args.config else {})
+        raw=json.loads(args.config.read_text(encoding="utf-8-sig")) if args.config else {}
+        plan=read_plan(raw) if isinstance(raw,dict) and "format" in raw else {}
+        c=checked(plan["config"] if plan else raw)
+        if args.days is not None and args.days<0:
+            raise ValueError("研究时长不能为负数")
         with Lease(root):
             service=Service(root)
             x=service.market.data(c["symbols"],c["hours"])[c["symbols"][0]]
+            if not x:
+                raise ValueError("请先同步所需行情")
             last=x[-1].t+c["hours"]*HOUR
-            first=last-args.days*24*HOUR if args.days else None
-            key=service.study(c,args.name,first,last,stress=args.stress)
+            first=last-args.days*24*HOUR if args.days else (None if args.days==0 else plan.get("start"))
+            if args.days is None and plan.get("end") is not None:
+                last=plan["end"]
+            name=args.name or plan.get("name") or "离线研究"
+            key=service.study(c,name,first,last,stress=args.stress or plan.get("stress",False))
             doc=service.db.report(key)
             print(json.dumps({"id":key,"report":"#report/"+key,"metrics":doc["metrics"]},ensure_ascii=False,indent=2))
     elif args.command in ("backup","verify"):
@@ -206,8 +215,8 @@ def main():
     a.add_argument("--days",type=int,default=90)
     a=sub.add_parser("study")
     a.add_argument("--config",type=Path)
-    a.add_argument("--days",type=int,default=0)
-    a.add_argument("--name",default="离线研究")
+    a.add_argument("--days",type=int,help="Latest N days, overriding the saved research window")
+    a.add_argument("--name",help="Override the study name")
     a.add_argument("--stress",action="store_true")
     a=sub.add_parser("backup")
     a.add_argument("--out",type=Path)

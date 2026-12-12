@@ -14,7 +14,10 @@ from .market import HOUR, SYMBOLS, Market, DataError, boundary, digest, now_ms
 from .metrics import performance, sampled, before_flat
 from .research import buy_hold, simulate, report, evaluation
 from .replay import archive, compare as replay_compare, span_hash
-from .strategies import checked, warmup
+from .strategies import checked, default_config, new_config, warmup
+
+
+PLAN_FORMAT="astra-study/1"
 
 
 def _id():
@@ -25,6 +28,40 @@ def title(raw, fallback):
     if not isinstance(raw,str) or len(raw)>48 or any(ord(x)<32 for x in raw):
         raise ValueError("名称应为 1–48 个可见字符")
     return raw.strip() or fallback
+
+
+def study_plan(raw):
+    """Portable research inputs only. No account identifiers or execution requests."""
+    if not isinstance(raw,dict) or set(raw)!={"config","name","start","end","stress"}:
+        raise ValueError("方案应仅包含名称、完整参数、研究区间和验证选项")
+    if type(raw["stress"]) is not bool:
+        raise ValueError("验证选项无效")
+    conf=raw["config"]
+    if not isinstance(conf,dict) or not set(default_config()).issubset(conf):
+        raise ValueError("方案配置不完整")
+    c=new_config(conf)
+    begin,end=raw["start"],raw["end"]
+    for dt in (begin,end):
+        if dt is not None and (type(dt) is not int or not 0<dt<4102444800000 or dt%(c["hours"]*HOUR)):
+            raise ValueError("区间应为对齐的 UTC 时间或留空")
+    if begin and end and begin>=end:
+        raise ValueError("终点必须晚于起点")
+    plan=dict(raw,config=c,name=title(raw["name"],""))
+    try:
+        fingerprint=digest([PLAN_FORMAT,ENGINE,plan])
+    except UnicodeError as exc:
+        raise ValueError("方案名称字符无效") from exc
+    return dict(format=PLAN_FORMAT,engine=ENGINE,plan=plan,checksum=fingerprint)
+
+
+def read_plan(raw):
+    if (not isinstance(raw,dict) or set(raw)!={"format","engine","plan","checksum"}
+            or raw["format"]!=PLAN_FORMAT or raw["engine"]!=ENGINE):
+        raise ValueError("请使用本版本导出的 ASTRA 研究方案 JSON")
+    expected=study_plan(raw["plan"])
+    if raw["checksum"]!=expected["checksum"]:
+        raise ValueError("方案校验不一致，请使用原文件")
+    return expected["plan"]
 
 
 def _range(c,series,begin,end):
@@ -133,7 +170,7 @@ class Service:
         return self.market.data(c["symbols"],c["hours"])
 
     def study(self,raw,name="",begin=None,end=None,stress=False):
-        c=checked(raw)
+        c=new_config(raw)
         name=title(name, "稳健性验证" if stress else "组合回测")
         data=self._dataset(c)
         a,z=_range(c,data,begin,end)
@@ -189,7 +226,7 @@ class Service:
         key=safe_id(key or _id())
         if len(key)>20:
             raise ValueError("账户编号过长")
-        c=checked(raw)
+        c=new_config(raw)
         title_=title(name,"历史回放" if mode=="replay" else "前向模拟")
         with self.lock:
             existing,quarantine=self.db.scan()

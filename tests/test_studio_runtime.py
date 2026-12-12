@@ -13,7 +13,7 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(ROOT/"bridge"),str(ROOT/"tools")]
 from app.studio.instance import Lease, InUse
 from app.studio.market import Market, boundary, HOUR, atomic, DEFAULT_RULES, now_ms
-from app.studio.service import Service
+from app.studio.service import Service, study_plan
 from test_studio_engine import fixture, single
 import studio
 
@@ -37,6 +37,26 @@ class RuntimeTests(unittest.TestCase):
         p=subprocess.run([*self.start,*args],env=self.env,cwd=ROOT,timeout=30,capture_output=True,encoding="utf-8")
         self.assertEqual(p.returncode,0,p.stdout+p.stderr)
         return p.stdout
+
+    def test_offline_cli_import_of_portable_research_config(self):
+        m=Market(self.data)
+        end=boundary()
+        for s,rows in fixture(500,end//HOUR-500).items():
+            atomic(m.path(s),rows)
+        atomic(m.folder/"instruments.json",dict(ts=now_ms(),rules=DEFAULT_RULES))
+        raw=dict(name="研究设置",start=end-220*HOUR,end=end-30*HOUR,stress=False,config=single())
+        fname=self.data/"中文方案.json"
+        atomic(fname,study_plan(raw))
+        service=Service(self.data)
+        def study(*args):
+            doc=json.loads(self.cmd("study","--config",str(fname),*args))
+            return service.db.report(doc["id"])
+        d=study()
+        self.assertEqual((d["start"],d["end"],d["title"]),(raw["start"],raw["end"],raw["name"]))
+        self.assertTrue(service.reproduce(d["id"])["passed"])
+        d=study("--days","5","--name","区间覆盖")
+        self.assertEqual((d["start"],d["end"],d["title"]),(end-120*HOUR,end,"区间覆盖"))
+        self.assertEqual(service.db.runs(),[])
 
     def test_process_lifecycle_is_local_and_does_not_duplicate(self):
         m=Market(self.data)

@@ -52,6 +52,34 @@ class StudioHTTP(unittest.TestCase):
             time.sleep(.04)
         self.fail("job timeout")
 
+    def test_plan_roundtrip_is_inert_and_preserves_order(self):
+        status=self.c.get(self.url+"status").json()
+        c=status["defaults"]
+        c["symbols"].reverse()
+        c["books"].reverse()
+        c["cooldown"]=24
+        entry=dict(name="固定配置",start=None,end=None,stress=True,config=c)
+        doc=self.submit("save-plan",entry)
+        self.assertEqual(doc["format"],status["planFormat"])
+        doc["plan"]["config"]["capital"]=10000
+        self.assertEqual(self.submit("read-plan",doc),entry)
+        self.assertEqual(self.rt.service.db.reports(),[])
+        self.assertEqual(self.rt.service.db.runs(),[])
+        self.assertFalse(self.rt.jobs)
+        for wrong in [dict(doc,engine="new"),dict(doc,checksum=""),dict(doc,mode="paper")]:
+            self.submit("read-plan",wrong,400)
+        doc["plan"]["config"]["loss"]=19
+        self.assertIn("校验",self.submit("read-plan",doc,400)["error"])
+
+    def test_plan_rejects_partial_config_execution_fields_and_invalid_dates(self):
+        c=self.c.get(self.url+"status").json()["defaults"]
+        entry=dict(name="",start=None,end=None,stress=False,config=c)
+        for change in [dict(config={}),dict(stress=1),dict(start=12),dict(end=True),
+                       dict(start=3*HOUR,end=2*HOUR),dict(config=dict(c,apiKey="test")),
+                       dict(mode="paper"),dict(id="account"),dict(name="line\nline")]:
+            self.submit("save-plan",{**entry,**change},400)
+        self.assertEqual(self.rt.service.db.runs(),[])
+
     def test_input_guards(self):
         for bad in ({"mode":"live"},{"live":True},{"id":"../etc","mode":"replay","config":{}}):
             self.submit("create",bad,400)
