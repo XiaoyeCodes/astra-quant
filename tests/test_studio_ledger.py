@@ -363,6 +363,35 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(sorted(result),["conflict","ok"])
         self.assertEqual(self.s.verify(self.key)["bars"],5)
 
+    def test_shifted_event_primary_key_never_blocks_a_silent_next_insert(self):
+        self.s.advance(self.key,90)
+        with self.s.db.transaction(True) as db:
+            changed=db.execute("UPDATE events SET seq=seq+1 WHERE run=? AND seq="
+                               "(SELECT MAX(seq) FROM events WHERE run=?)",(self.key,self.key))
+            self.assertEqual(changed.rowcount,1)
+        with self.assertRaisesRegex(IntegrityError,"主键"):
+            self.s.compare(self.key)
+        self.assertIn(self.key,Service(self.root).problems)
+
+    def test_shifted_sample_primary_key_prevents_export_and_advance(self):
+        self.s.advance(self.key,3)
+        with self.s.db.transaction(True) as db:
+            db.execute("UPDATE samples SET ts=ts+? WHERE run=? AND ts="
+                       "(SELECT MAX(ts) FROM samples WHERE run=?)",(HOUR,self.key,self.key))
+        for action in (self.s.verify,self.s.audit,self.s.compare):
+            with self.assertRaisesRegex(IntegrityError,"主键"):
+                action(self.key)
+        with self.assertRaisesRegex(IntegrityError,"主键"):
+            self.s.advance(self.key,1)
+        self.assertEqual(self.s.db.read(self.key)["revision"],2)
+
+    def test_mismatched_snapshot_index_is_quarantined(self):
+        with self.s.db.transaction(True) as db:
+            db.execute("UPDATE runs SET changed=changed+1 WHERE id=?",(self.key,))
+        self.assertEqual(self.s.db.scan(),([],[self.key]))
+        with self.assertRaises(IntegrityError):
+            self.s.verify(self.key)
+
     def test_tamper_freezes_startup(self):
         self.s.advance(self.key,20)
         with self.s.db.transaction(True) as db:

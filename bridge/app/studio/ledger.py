@@ -213,7 +213,7 @@ class Ledger:
         except (ValueError,TypeError,RecursionError):
             raise IntegrityError("快照无法解析，拒绝继续执行") from None
         if (doc["id"]!=key or digest(doc)!=row["checksum"] or row["revision"]!=doc["revision"]
-                or doc["mode"]!=row["mode"]):
+                or doc["mode"]!=row["mode"] or doc.get("changed")!=row["changed"]):
             raise IntegrityError("快照校验失败，拒绝继续执行")
         return doc
 
@@ -251,7 +251,10 @@ class Ledger:
                 raise IntegrityError("账户执行规则应保持不变")
             prev_seq = last["state"]["seq"] if last else 0
             prev_bars = last["state"]["bars"] if last else 0
+            step=doc["config"]["hours"]*HOUR
             if (prev_seq+len(events)!=doc["state"]["seq"] or prev_bars+len(rows)!=doc["state"]["bars"]
+                    or doc["state"]["last"]!=doc["start"]+step*doc["state"]["bars"]
+                    or any(r["ts"]!=doc["start"]+step*(prev_bars+i+1) for i,r in enumerate(rows))
                     or any(e["seq"]!=prev_seq+i+1 for i,e in enumerate(events))):
                 raise IntegrityError("事件或 K 线提交不完整")
             values = [encode(e) for e in events]
@@ -272,9 +275,17 @@ class Ledger:
         return doc
 
     @staticmethod
-    def _records(db,key,table):
-        return [r[0] for r in db.execute(f"SELECT body FROM {table} WHERE run=?"
-                                        + (" ORDER BY seq" if table=="events" else " ORDER BY ts"), (key,))]
+    def _records(db,key,table,base=0,step=1):
+        # The journal hashes bodies in order. A changed last SQL key can retain
+        # that order while blocking the next insert. Check the keys themselves.
+        query={"events":"SELECT seq,body FROM events WHERE run=? ORDER BY seq",
+               "samples":"SELECT ts,body FROM samples WHERE run=? ORDER BY ts"}[table]
+        records=[]
+        for i,(index,body) in enumerate(db.execute(query,(key,)),1):
+            if type(index) is not int or index!=base+step*i or not isinstance(body,str):
+                raise IntegrityError("流水主键或内容格式不符，停止推进并核对备份")
+            records.append(body)
+        return records
 
     def snapshot(self,key):
         return self.audit(key,True)[:3]
@@ -286,13 +297,18 @@ class Ledger:
         """Verify before ever displaying/exporting events, all in one SQLite read snapshot."""
         with self.transaction() as db:
             doc = self._read(db,key)
+            step=doc["config"]["hours"]*HOUR
             values = self._records(db,key,"events")
-            bars = self._records(db,key,"samples")
+            bars = self._records(db,key,"samples",doc["start"],step)
             a,b,prev,rev = 0,0,"",0
             received,delayed,recovered,worst,controls=0,0,0,0,0
-            step=doc["config"]["hours"]*HOUR
+            changed=None
             for row in db.execute("SELECT * FROM journal WHERE run=? ORDER BY revision",(key,)):
                 rev += 1
+                changed=row["ts"]
+                if (any(type(row[k]) is not int or row[k]<0 for k in ("bar_count","event_count"))
+                        or type(changed) is not int or not isinstance(row["action"],str)):
+                    raise IntegrityError("流水批次字段异常")
                 x,y = a+row["event_count"],b+row["bar_count"]
                 prev = digest([prev,key,rev,row["ts"],row["action"],packed_hash(values[a:x]),
                                packed_hash(bars[b:y])])
@@ -311,7 +327,8 @@ class Ledger:
                         else:
                             delayed+=1
                 a,b = x,y
-            if (prev!=doc["chain"] or rev!=doc["revision"] or a!=len(values) or b!=len(bars)
+            if (prev!=doc["chain"] or rev!=doc["revision"] or changed!=doc["changed"]
+                    or a!=len(values) or b!=len(bars)
                     or b!=doc["state"]["bars"] or doc["start"]+step*b!=doc["state"]["last"]):
                 raise IntegrityError("快照与流水不一致")
             try:
