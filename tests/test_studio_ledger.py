@@ -74,6 +74,24 @@ class LedgerTests(unittest.TestCase):
         for k in ("settingsHash","historyHash","eventsHash","curve","metrics"):
             self.assertEqual(first[k],second[k])
 
+    def test_reproduce_study_including_stress_and_full_curve(self):
+        key=self.s.study(single(),stress=True)
+        doc=self.s.db.report(key)
+        self.assertEqual(len(self.s.db.full_curve(doc)),388)
+        self.assertTrue(self.s.reproduce(key)["checks"]["evaluation"])
+        with self.s.db.transaction(True) as db:
+            db.execute("UPDATE report_samples SET packed=X'00' WHERE report=?",(key,))
+        with self.assertRaises(IntegrityError):
+            self.s.reproduce(key)
+
+    def test_reproduction_rejects_different_history(self):
+        key=self.s.study(single())
+        changed=list(self.bars[BTC])
+        changed[120]=changed[120]._replace(v=23)
+        atomic(self.market.path(BTC),changed)
+        with self.assertRaisesRegex(ValueError,"原始行情"):
+            self.s.reproduce(key)
+
     def test_changed_future_replay_is_refused_before_first_commit(self):
         changed=list(self.bars[BTC])
         changed[350]=changed[350]._replace(v=11)

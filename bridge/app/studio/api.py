@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import csv
+from datetime import datetime, timezone
 import io
 import json
 import logging
@@ -52,6 +53,22 @@ def csv_events(events):
         writer.writerow({k:"'"+v if isinstance(v,str) and v.startswith(("=","+","-","@")) else v
                          for k,v in event.items()})
     return target.getvalue().encode("utf-8-sig")
+
+
+def csv_curve(rows,config):
+    stream=io.StringIO(newline="")
+    writer=csv.writer(stream)
+    books=[b["id"] for b in config["books"]]
+    symbols=config["symbols"]
+    writer.writerow(["utc","ts","equity","cash","benchmark","gross","drawdown",
+                     *("nav_"+k for k in books),*("value_"+k for k in symbols)])
+    peak=config["capital"]
+    for r in rows:
+        peak=max(peak,r["equity"])
+        stamp=datetime.fromtimestamp(r["ts"]/1000,timezone.utc).isoformat()
+        writer.writerow([stamp,r["ts"],r["equity"],r["cash"],r["benchmark"],r["gross"],1-r["equity"]/peak,
+                         *(r["nav"][k] for k in books),*(r["exposure"][k] for k in symbols)])
+    return stream.getvalue().encode("utf-8-sig")
 
 
 class Runtime:
@@ -230,15 +247,27 @@ class Runtime:
                 doc["events"]=doc["events"][-200:]
                 return doc
             if p=="export":
+                fmt=args.get("format","json")
+                if fmt not in ("json","csv","equity"):
+                    raise ValueError("未知的导出格式")
                 if args.get("type")=="report":
                     doc=await thread(svc.db.report,key)
+                    if fmt!="csv" and "samplesHash" in doc:
+                        doc["curve"]=await thread(svc.db.full_curve,doc)
+                    elif fmt=="equity":
+                        raise ValueError("报告缺少完整权益数据，请重做回测")
                 else:
                     meta,rows,events=await thread(svc.db.snapshot,key)
-                    doc={"run":meta,"curve":rows,"events":events,
-                         "verification":await thread(svc.verify,key)}
-                csv_mode=args.get("format")=="csv"
-                data=await thread(csv_events,doc["events"]) if csv_mode else await thread(encode,doc)
-                suffix="csv" if csv_mode else "json"
+                    evidence=await thread(svc.verify,key)
+                    if evidence["revision"]!=meta["revision"]:
+                        raise Conflict("导出期间账户有变化，请重新导出")
+                    doc={"run":meta,"curve":rows,"events":events,"verification":evidence}
+                csv_mode=fmt!="json"
+                if fmt=="equity":
+                    data=await thread(csv_curve,doc["curve"],doc.get("config") or doc["run"]["config"])
+                else:
+                    data=await thread(csv_events,doc["events"]) if csv_mode else await thread(encode,doc)
+                suffix={"equity":"equity.csv","csv":"csv","json":"json"}[fmt]
                 return Response(data,media_type="text/csv" if csv_mode else "application/json",
                                 headers={"Content-Disposition":f'attachment; filename="astra-{key}.{suffix}"',
                                          "Cache-Control":"no-store"})
@@ -257,6 +286,8 @@ class Runtime:
             key=b.get("id")
             if p=="sync":
                 return self.queue("sync",lambda:thread(self._sync,b.get("days",90)))
+            if p=="reproduce":
+                return self.queue("reproduce",lambda:thread(svc.reproduce,key))
             if p=="study":
                 if type(b.get("stress",False)) is not bool:
                     raise ValueError("验证选项无效")

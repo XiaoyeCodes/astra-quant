@@ -103,7 +103,13 @@ class StudioHTTP(unittest.TestCase):
         dest=self.root.parent/"recover"
         restore(archive,dest)
         restored=Service(dest)
-        self.assertEqual(restored.db.report(k),report)
+        archived=restored.db.report(k)
+        self.assertEqual(dict(archived,curve=restored.db.full_curve(archived)),report)
+        self.assertEqual(len(report["curve"]),report["metrics"]["bars"])
+        csv=self.c.get(self.url+"export?type=report&format=equity&id="+k).text
+        self.assertIn("nav_trend",csv)
+        self.assertEqual(len(csv.splitlines()),report["metrics"]["bars"]+1)
+        self.assertTrue(self.wait(self.submit("reproduce",dict(id=k))["job"])["passed"])
         with self.assertRaises(ValueError):
             restore(archive,dest)
         with ZipFile(archive,"a") as z:

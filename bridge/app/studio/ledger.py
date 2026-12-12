@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 import sqlite3
+import zlib
 
 from .execution import proof, money
 from .market import encode, digest, now_ms
@@ -39,6 +40,9 @@ CREATE TABLE IF NOT EXISTS demo_log(
 CREATE TABLE IF NOT EXISTS reports(
     id TEXT PRIMARY KEY, created INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,
     checksum TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS report_samples(
+    report TEXT PRIMARY KEY REFERENCES reports(id), packed BLOB NOT NULL
 );
 CREATE TABLE IF NOT EXISTS journal(
     run TEXT NOT NULL REFERENCES runs(id), revision INTEGER NOT NULL, ts INTEGER NOT NULL,
@@ -307,9 +311,37 @@ class Ledger:
             return [dict(row) for row in db.execute(
                 "SELECT id,created,title FROM reports ORDER BY created DESC LIMIT 100")]
 
-    def add_report(self,key,title,body):
+    def full_curve(self,doc):
+        if "samplesHash" not in doc:
+            raise IntegrityError("旧报告未保存逐根权益，请重新回测")
+        with self.transaction() as db:
+            row=db.execute("SELECT packed FROM report_samples WHERE report=?",(safe_id(doc["id"]),)).fetchone()
+        if row is None:
+            raise IntegrityError("缺少逐根权益")
+        try:
+            inflater=zlib.decompressobj()
+            raw=inflater.decompress(row["packed"],256*1024*1024)
+            if not inflater.eof or inflater.unused_data or hashlib.sha256(raw).hexdigest()!=doc["samplesHash"]:
+                raise ValueError
+            records=json.loads(raw)
+            if len(records)!=doc["metrics"]["bars"]:
+                raise ValueError
+            return records
+        except (TypeError,zlib.error,ValueError,RecursionError) as exc:
+            raise IntegrityError("报告权益校验失败，请核对备份") from exc
+
+    def add_report(self,key,title,body,rows=None):
+        packed=None
+        if rows is not None:
+            raw=encode(rows).encode()
+            if len(raw)>256*1024*1024:
+                raise ValueError("该区间报告过大，请缩短回测区间")
+            body["samplesHash"]=hashlib.sha256(raw).hexdigest()
+            packed=zlib.compress(raw,level=3)
         with self.transaction(True) as db:
             db.execute("INSERT INTO reports VALUES(?,?,?,?,?)",(safe_id(key),now_ms(),title,encode(body),digest(body)))
+            if packed is not None:
+                db.execute("INSERT INTO report_samples VALUES(?,?)",(key,packed))
 
     def backup(self,path):
         path=Path(path)

@@ -26,7 +26,9 @@ def check_database(path):
     for d in db.runs():
         db.verify(d["id"])
     for key in reports:
-        db.report(key)
+        doc=db.report(key)
+        if "samplesHash" in doc:
+            db.full_curve(doc)
     validate_journal(db)
 
 

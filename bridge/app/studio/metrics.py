@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 import random
 import statistics
+from datetime import datetime, timezone
 
 from .market import HOUR
 
@@ -41,6 +42,37 @@ def sampled(rows, limit=360):
         hi = max(chunk, key=lambda r:r["equity"])
         result.extend(sorted([lo,hi] if hi is not lo else [lo],key=lambda r:r["ts"]))
     return result+rows[-1:]
+
+
+def attribution(c,rows,books):
+    result=[]
+    for spec in c["books"]:
+        k=spec["id"]
+        b=books[k]
+        nav=[b["initial"]]+[r["nav"][k] for r in rows]
+        pnl=nav[-1]-nav[0]
+        result.append(dict(id=k,initial=nav[0],final=nav[-1],total=pnl/nav[0],
+                           contribution=pnl/c["capital"],maxDD=max_dd(nav),realized=b["realized"],
+                           unrealized=pnl-b["realized"],turnover=b["turnover"],fees=b["fees"],
+                           trades=b["fills"],status=b["status"],reason=b["reason"]))
+    return result
+
+
+def monthly(c,rows):
+    # A bar ending exactly at midnight belongs to the month that just finished.
+    previous=benchmark=c["capital"]
+    result=[]
+    for r in rows:
+        stamp=datetime.fromtimestamp((r["ts"]-1)/1000,timezone.utc)
+        label=f"{stamp.year}-{stamp.month:02d}"
+        if not result or label!=result[-1]["month"]:
+            result.append(dict(month=label,bars=0,active=0,open=previous,benchmarkOpen=benchmark))
+        item=result[-1]
+        item["bars"]+=1
+        item["active"]+=int(r["gross"]>.01)
+        previous,benchmark=r["equity"],r["benchmark"]
+        item.update(close=previous,total=previous/item["open"]-1,benchmark=benchmark/item["benchmarkOpen"]-1)
+    return result
 
 
 def performance(c, rows, events, benchmark, books):
@@ -85,6 +117,9 @@ def performance(c, rows, events, benchmark, books):
         rejected=sum(e["kind"]=="reject" for e in events),
         partial=sum(bool(t["partial"]) for t in trades),
         correlations=correlations, smallSample=len(pnls)<30,
+        attribution=attribution(c,rows,books),monthly=monthly(c,rows),
+        riskEvents=[{k:e[k] for k in ("ts","book","kind","reason") if k in e}
+                    for e in events if e["kind"] in ("risk","flat","blocked")][:100],
         firstRisk=next((e for e in events if e["kind"]=="risk"),None))
 
 

@@ -76,6 +76,20 @@ class TimelineTests(unittest.TestCase):
         for p,q in zip(result["walkForward"],result["walkForward"][1:]):
             self.assertEqual(p["end"],q["testStart"])
 
+    def test_monthly_series_and_contribution_reconcile(self):
+        c=checked({})
+        r=simulate(c,fixture(2400))
+        m=r.metrics
+        self.assertAlmostEqual(math.prod(1+x["total"] for x in m["monthly"])-1,m["total"])
+        self.assertAlmostEqual(sum(x["contribution"] for x in m["attribution"]),m["total"])
+        self.assertAlmostEqual(sum(x["fees"] for x in m["attribution"]),m["fees"])
+        self.assertEqual(sum(x["active"] for x in m["monthly"]),m["activeBars"])
+        for x in m["attribution"]:
+            self.assertAlmostEqual(x["realized"]+x["unrealized"],x["final"]-x["initial"])
+        r=evaluation(c,fixture(400))
+        self.assertEqual(len(r["standalone"]),3)
+        self.assertEqual({x["weight"] for x in r["standalone"]},{80})
+
     def test_no_lookahead_on_future_price(self):
         a=fixture(150)
         b=copy.deepcopy(a)

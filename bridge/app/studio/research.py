@@ -113,7 +113,15 @@ def evaluation(c, data, rules=None, start=None, end=None):
               (prefix_end != z or len(result.events)==len(stepped.events)))
     if not parity:
         raise ValueError("逐步回放与批量结果不一致，停止生成结论")
-    return dict(start=sample[a].t, end=sample[z-1].t+HOUR*c["hours"],
+    # Isolate each enabled strategy with the same combined budget and execution caps.
+    # These counterfactuals do not participate in window selection.
+    budget=min(100,sum(b["weight"] for b in c["books"]))
+    standalone=[]
+    if len(c["books"])>1:
+        for spec in c["books"]:
+            solo=dict(c,books=[dict(spec,weight=budget)])
+            standalone.append(dict(id=spec["id"],weight=budget,**trial(solo)))
+    return dict(start=sample[a].t, end=sample[z-1].t+HOUR*c["hours"],standalone=standalone,
                 base=compact(result.metrics), split=sample[split].t,
                 inSample=trial(c,a,split), outOfSample=trial(c,split,z),
                 stress=trial(stress), latency=trial(dict(c,delay=min(c["delay"]+1,5))),

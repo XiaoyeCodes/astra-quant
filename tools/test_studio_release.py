@@ -1,0 +1,131 @@
+"""Windows acceptance for the actual portable zip. Never touches the development database."""
+from __future__ import annotations
+
+import argparse
+from hashlib import sha256
+import http.client
+import json
+import os
+from pathlib import Path, PurePosixPath
+import subprocess
+import tempfile
+import time
+from zipfile import ZipFile
+
+
+def check(archive,screen):
+    with tempfile.TemporaryDirectory(prefix="astra 解压验收 ") as temp:
+        root=Path(temp)/"ASTRA-Studio"
+        with ZipFile(archive) as z:
+            for n in z.namelist():
+                if not n.startswith("ASTRA-Studio/") or ".." in PurePosixPath(n).parts or ":" in n or "\\" in n:
+                    raise ValueError("Invalid member")
+            z.extractall(temp)
+        manifest=json.loads((root/"manifest.json").read_text(encoding="utf-8"))
+        files={p.relative_to(root).as_posix():sha256(p.read_bytes()).hexdigest()
+               for p in root.rglob("*") if p.is_file() and p.name!="manifest.json"}
+        assert manifest["files"]==files
+        # Remove Python from PATH. Use neither the developer's site packages nor their shell variables.
+        env={k:os.environ[k] for k in ("SYSTEMROOT","WINDIR","COMSPEC","TEMP","TMP","USERPROFILE",
+              "APPDATA","LOCALAPPDATA","PROGRAMDATA","PATHEXT") if k in os.environ}
+        env["PATH"]=env["SYSTEMROOT"]+"\\System32;"+env["SYSTEMROOT"]
+        env["ASTRA_ENABLE_AI"]="0"
+        flags=subprocess.CREATE_NO_WINDOW
+        python=root/"runtime"/"python.exe"
+        def call(cmd,s=30):
+            proc=subprocess.run(cmd,env=env,cwd=root,capture_output=True,timeout=s,
+                                creationflags=flags,encoding="utf-8",errors="replace")
+            if proc.returncode:
+                raise RuntimeError(proc.stdout+proc.stderr)
+            print(proc.stdout.strip()[:250],flush=True)
+        call([str(python),"-B","-c","import sys,uvicorn,starlette,app.studio.api;print(sys.version,uvicorn.__version__,starlette.__version__)"])
+        call([str(python),"-B","tools/studio.py","verify"],90)
+        cmd=[str(root/"start-studio.bat"),"--headless"]
+        process=subprocess.Popen(cmd,env=env,cwd=root,stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE,stderr=subprocess.STDOUT,creationflags=flags)
+        owner=root/"data"/"studio"/"owner.json"
+        try:
+            for _ in range(300):
+                if owner.exists() or process.poll() is not None:
+                    break
+                time.sleep(.1)
+            if not owner.exists():
+                message=process.stdout.read().decode("utf-8","replace") if process.poll() is not None else ""
+                raise RuntimeError("portable server failed "+message)
+            session=json.loads(owner.read_text(encoding="utf-8"))
+            port=session["port"]
+            def api(path,body=None):
+                httpc=http.client.HTTPConnection("127.0.0.1",port,timeout=35)
+                try:
+                    httpc.request("POST" if body is not None else "GET","/api/v2/"+path,
+                                  json.dumps(body) if body is not None else None,{"Content-Type":"application/json"})
+                    response=httpc.getresponse()
+                    raw=response.read()
+                    assert response.status==200,raw[:250]
+                    return json.loads(raw)
+                finally:
+                    httpc.close()
+            status=api("status")
+            assert not status["live"] and not status["runs"] and not status["aiEnabled"] and not status["demo"]
+            assert not status["quarantine"]
+            assert api("health")["instance"]==session["id"]
+            assert set(x["id"] for x in status["reports"])==set(manifest["history"]["reports"])
+            assert len(api("chart?symbol=BTCUSDT&hours=1&n=80")["rows"])==80
+            if screen:
+                from playwright.sync_api import sync_playwright
+                screen.mkdir(parents=True,exist_ok=True)
+                with sync_playwright() as pw:
+                    browser=pw.chromium.launch(channel="chrome",headless=True)
+                    page=browser.new_page(viewport={"width":1560,"height":1020})
+                    errors=[]
+                    page.on("pageerror",lambda e:errors.append(str(e)))
+                    page.on("request",lambda r:errors.append(r.url) if not r.url.startswith(session["url"]) else None)
+                    page.goto(session["url"])
+                    page.locator("#plot").wait_for()
+                    page.evaluate("document.fonts.ready")
+                    page.screenshot(path=screen/"portable-market.png")
+                    page.locator("nav a[href='#lab']").click()
+                    page.locator("#builder").wait_for()
+                    page.screenshot(path=screen/"portable-lab.png")
+                    page.locator(".history a").first.click()
+                    page.locator("#plot").wait_for()
+                    page.screenshot(path=screen/"portable-report.png")
+                    browser.close()
+                    assert not errors,errors
+            for study in status["reports"]:
+                key=study["id"]
+                job=api("reproduce",{"id":key})["job"]
+                deadline=time.monotonic()+240
+                while True:
+                    d=api("job?id="+job)
+                    if d["state"]!="running":
+                        break
+                    assert time.monotonic()<deadline
+                    time.sleep(.3)
+                assert d["state"]=="done" and d["value"]["passed"],d
+                print("verified study",key,d["value"]["bars"],flush=True)
+            run="smoke"
+            end=status["market"]["BTCUSDT"]["end"]
+            api("create",dict(id=run,mode="replay",config={},start=end-24*30*3600_000))
+            assert api("control",dict(id=run,action="advance",revision=1,count=720))["steps"]==720
+            assert api("verify?id="+run)["ok"]
+        finally:
+            if owner.exists():
+                call([str(root/"stop-studio.bat")],85)
+            try:
+                process.wait(timeout=10)
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                    process.wait(timeout=5)
+                process.stdout.close()
+        assert process.returncode==0 and not owner.exists()
+        print("Windows portable zip startup, studies, replay, reconciliation & shutdown OK",flush=True)
+
+
+if __name__=="__main__":
+    cli=argparse.ArgumentParser()
+    cli.add_argument("archive",type=Path)
+    cli.add_argument("--screens",type=Path)
+    a=cli.parse_args()
+    check(a.archive,a.screens)

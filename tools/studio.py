@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import socket
 import sqlite3
 import sys
 import threading
@@ -81,6 +82,19 @@ def serve(root,args):
     runtime=app.state.runtime
     if args.manual:
         runtime.auto=False
+    if args.auto_port:
+        for port in range(args.port,min(65536,args.port+10)):
+            with socket.socket() as probe:
+                try:
+                    if hasattr(socket,"SO_EXCLUSIVEADDRUSE"):
+                        probe.setsockopt(socket.SOL_SOCKET,socket.SO_EXCLUSIVEADDRUSE,1)
+                    probe.bind(("127.0.0.1",port))
+                except OSError:
+                    continue
+                args.port=port
+                break
+        else:
+            raise RuntimeError("未找到可用的本机端口，请明确指定 --port")
     url=f"http://127.0.0.1:{args.port}/"
     key=runtime.instance
     info=dict(id=key,pid=os.getpid(),url=url,port=args.port,engine=ENGINE,started=now_ms())
@@ -177,6 +191,7 @@ def main():
     sub=p.add_subparsers(dest="command",required=True)
     a=sub.add_parser("serve",help="bind only to 127.0.0.1")
     a.add_argument("--port",type=int,default=8090)
+    a.add_argument("--auto-port",action="store_true",help="try up to ten consecutive local ports")
     a.add_argument("--open",action="store_true",help="open the default browser after startup")
     a.add_argument("--manual",action="store_true",help="disable automatic feed refresh for forward simulations")
     sub.add_parser("status")

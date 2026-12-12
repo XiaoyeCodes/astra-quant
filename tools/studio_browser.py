@@ -92,6 +92,13 @@ def check(browser,url,runtime,args):
         page.locator("#log").wait_for(timeout=120000)
         assert "滚动训练" in page.locator("#page").inner_text()
         assert "<b>示例</b>" in page.locator("h1").inner_text()
+        assert "策略贡献" in page.locator("#page").inner_text()
+        click("reproduce")
+        page.locator("#repro:not([hidden])").wait_for(timeout=120000)
+        assert "复现通过" in page.locator("#repro").inner_text()
+        with page.expect_download() as equity:
+            page.locator('a[download][href*="format=equity"]').click()
+        assert equity.value.suggested_filename.endswith("equity.csv")
         capture("report")
         click("filter",'[data-kind="fill"]')
         with page.expect_download() as download:

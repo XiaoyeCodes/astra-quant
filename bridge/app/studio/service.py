@@ -101,8 +101,32 @@ class Service:
         body.update(id=key,title=name,created=now_ms(),instrumentTime=info["ts"],events=r.events)
         if stress:
             body["evaluation"]=evaluation(c,data,rules,a,z)
-        self.db.add_report(key,name,body)
+        self.db.add_report(key,name,body,r.rows)
         return key
+
+    def reproduce(self,key):
+        """Repeat a saved experiment using its exact dates, strategy settings and precision snapshot."""
+        saved=self.db.report(key)
+        if saved.get("version")!=ENGINE:
+            raise ValueError("请使用生成报告时的引擎版本")
+        c=checked(saved["config"])
+        data=self._dataset(c)
+        a,z=_range(c,data,saved["start"],saved["end"])
+        window={s:v[a-warmup(c)+1:z] for s,v in data.items()}
+        if digest(window)!=saved["historyHash"]:
+            raise DataError("原始行情校验值不同，无法复现此报告")
+        trial=simulate(c,data,saved["rules"],a,z)
+        rebuilt=report(trial,data,a,z)
+        if "evaluation" in saved:
+            rebuilt["evaluation"]=evaluation(c,data,saved["rules"],a,z)
+        checks={k:digest(saved.get(k))==digest(v) for k,v in rebuilt.items()}
+        checks["events"]=saved["events"]==trial.events
+        if "samplesHash" in saved:
+            checks["samples"]=self.db.full_curve(saved)==trial.rows
+        if not all(checks.values()):
+            raise IntegrityError("复现差异出现在 "+", ".join(k for k,v in checks.items() if not v))
+        return {"id":key,"passed":True,"checks":checks,"bars":len(trial.rows),
+                "events":len(trial.events),"fills":trial.metrics["trades"]}
 
     def create(self,mode,raw,name="",begin=None,end=None,key=None):
         if mode not in ("replay","paper"):
