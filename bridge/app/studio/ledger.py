@@ -1,0 +1,268 @@
+"""Single-machine durable ledger. One atomic commit per simulated step or control action."""
+from __future__ import annotations
+
+from contextlib import contextmanager, closing
+from pathlib import Path
+import hashlib
+import json
+import re
+import sqlite3
+
+from .execution import proof
+from .market import encode, digest, now_ms
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS runs(
+    id TEXT PRIMARY KEY, mode TEXT NOT NULL, revision INTEGER NOT NULL,
+    document TEXT NOT NULL, checksum TEXT NOT NULL, changed INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS events(
+    run TEXT NOT NULL REFERENCES runs(id), seq INTEGER NOT NULL, body TEXT NOT NULL,
+    PRIMARY KEY(run,seq)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS samples(
+    run TEXT NOT NULL REFERENCES runs(id), ts INTEGER NOT NULL, body TEXT NOT NULL,
+    PRIMARY KEY(run,ts)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS notes(
+    id INTEGER PRIMARY KEY, run TEXT, ts INTEGER NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS forecasts(
+    id TEXT PRIMARY KEY, sym TEXT NOT NULL, ts INTEGER NOT NULL, body TEXT NOT NULL,
+    result TEXT
+);
+CREATE TABLE IF NOT EXISTS reports(
+    id TEXT PRIMARY KEY, created INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,
+    checksum TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS journal(
+    run TEXT NOT NULL REFERENCES runs(id), revision INTEGER NOT NULL, ts INTEGER NOT NULL,
+    action TEXT NOT NULL, event_count INTEGER NOT NULL, bar_count INTEGER NOT NULL,
+    fingerprint TEXT NOT NULL, PRIMARY KEY(run,revision)
+) WITHOUT ROWID;
+"""
+
+
+class IntegrityError(ValueError):
+    pass
+
+
+class Conflict(ValueError):
+    pass
+
+
+def safe_id(key):
+    if not isinstance(key,str) or not re.fullmatch("[A-Za-z0-9_-]{1,28}",key):
+        raise ValueError("记录编号无效")
+    return key
+
+
+def packed_hash(items):
+    h = hashlib.sha256()
+    for item in items:
+        h.update(item.encode())
+        h.update(b"\n")
+    return h.hexdigest()
+
+
+def reconcile(state, events):
+    """Independent cash + quantity reconstruction from immutable fills."""
+    proof(state)
+    balances = {k:b["initial"] for k,b in state["books"].items()}
+    amounts, active, fees, fills = {}, {}, {}, {}
+    sequence = 0
+    for ev in events:
+        sequence += 1
+        if ev["seq"] != sequence:
+            raise IntegrityError("事件序号不连续")
+        kind = ev["kind"]
+        if kind not in ("fill","cancel","order","reject"):
+            continue
+        oid, k, sym = ev["oid"],ev["book"],ev["symbol"]
+        if kind == "order":
+            if oid in active:
+                raise IntegrityError("重复委托编号")
+            active[oid] = ev
+            continue
+        order = active.get(oid)
+        if not order or (order["book"],order["symbol"],order["side"]) != (k,sym,ev["side"]):
+            raise IntegrityError("回报与委托不匹配")
+        if kind != "fill":
+            del active[oid]
+            continue
+        sign = 1 if ev["side"]=="buy" else -1
+        if ev["qty"] <= 0 or ev["qty"] > order["qty"]+1e-9 or abs(ev["price"]*ev["qty"]-ev["cost"])>1e-7:
+            raise IntegrityError("成交与委托数量或金额不符")
+        if not ev["partial"]:
+            del active[oid]
+        amounts[k,sym] = round(amounts.get((k,sym),0)+sign*ev["qty"],10)
+        fees[k] = round(fees.get(k,0)+ev["fee"],8)
+        fills[k] = fills.get(k,0)+1
+        balances[k] = round(balances[k]-sign*ev["cost"]-ev["fee"],8)
+        if abs(balances[k]-ev["cash"]) > 1e-5 or amounts[k,sym] < -1e-9:
+            raise IntegrityError("逐笔现金或头寸不符")
+    if state["seq"] != sequence or set(active) != {o["oid"] for o in state["pending"]}:
+        raise IntegrityError("账本事件数或在途单不符")
+    for key,b in state["books"].items():
+        if (abs(balances[key]-b["cash"]) > 1e-5 or abs(fees.get(key,0)-b["fees"]) > 1e-5
+                or fills.get(key,0) != b["fills"]):
+            raise IntegrityError("成交记录无法还原账户现金")
+        for s in set(b["positions"]) | {sym for k,sym in amounts if k==key}:
+            if abs(amounts.get((key,s),0)-b["positions"].get(s,{}).get("qty",0))>1e-9:
+                raise IntegrityError("成交记录无法还原持仓")
+    return {"events":sequence,"fills":sum(fills.values()),"pending":len(active),"cash":balances}
+
+
+class Ledger:
+    def __init__(self, path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True,exist_ok=True)
+        with closing(self.connect()) as db:
+            if db.execute("PRAGMA user_version").fetchone()[0] not in (0,1):
+                raise IntegrityError("数据库版本不兼容，请先升级程序")
+            db.execute("PRAGMA journal_mode=WAL")
+            db.executescript(SCHEMA)
+            db.execute("PRAGMA user_version=1")
+
+    def connect(self):
+        db = sqlite3.connect(self.path,timeout=8,isolation_level=None)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("PRAGMA synchronous=FULL")
+        return db
+
+    @contextmanager
+    def transaction(self, write=False):
+        with closing(self.connect()) as db:
+            db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            try:
+                yield db
+                db.commit()
+            except BaseException:
+                db.rollback()
+                raise
+
+    @staticmethod
+    def _read(db,key):
+        row = db.execute("SELECT * FROM runs WHERE id=?",(safe_id(key),)).fetchone()
+        if not row:
+            raise ValueError("账户不存在")
+        doc = json.loads(row["document"])
+        if (doc["id"]!=key or digest(doc)!=row["checksum"] or row["revision"]!=doc["revision"]
+                or doc["mode"]!=row["mode"]):
+            raise IntegrityError("快照校验失败，拒绝继续执行")
+        return doc
+
+    def read(self,key):
+        with self.transaction() as db:
+            return self._read(db,key)
+
+    def runs(self):
+        with self.transaction() as db:
+            return [self._read(db,row[0]) for row in db.execute("SELECT id FROM runs ORDER BY changed DESC")]
+
+    def commit(self, doc, rows, events, action):
+        key = safe_id(doc["id"])
+        proof(doc["state"])
+        revision = doc.get("revision",0)
+        ts = now_ms()
+        with self.transaction(True) as db:
+            existing = db.execute("SELECT revision FROM runs WHERE id=?",(key,)).fetchone()
+            if revision != (existing[0] if existing else 0):
+                raise Conflict("账户已变化，请刷新后重试")
+            last = self._read(db,key) if existing else None
+            if last and digest([last[k] for k in ("rules","config","mode","start")]) != digest(
+                    [doc[k] for k in ("rules","config","mode","start")]):
+                raise IntegrityError("账户执行规则应保持不变")
+            prev_seq = last["state"]["seq"] if last else 0
+            prev_bars = last["state"]["bars"] if last else 0
+            if (prev_seq+len(events)!=doc["state"]["seq"] or prev_bars+len(rows)!=doc["state"]["bars"]
+                    or any(e["seq"]!=prev_seq+i+1 for i,e in enumerate(events))):
+                raise IntegrityError("事件或 K 线提交不完整")
+            values = [encode(e) for e in events]
+            curve = [encode(r) for r in rows]
+            rev = revision+1
+            prev = last["chain"] if last else ""
+            chain = digest([prev,key,rev,ts,action,packed_hash(values),packed_hash(curve)])
+            after = dict(doc, revision=rev, changed=ts, chain=chain)
+            db.execute("""INSERT INTO runs VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+                       revision=excluded.revision, document=excluded.document, checksum=excluded.checksum,
+                       changed=excluded.changed""",(key,doc["mode"],rev,encode(after),digest(after),ts))
+            db.executemany("INSERT INTO events VALUES(?,?,?)",
+                           ((key,e["seq"],v) for e,v in zip(events,values)))
+            db.executemany("INSERT INTO samples VALUES(?,?,?)",((key,r["ts"],v) for r,v in zip(rows,curve)))
+            db.execute("INSERT INTO journal VALUES(?,?,?,?,?,?,?)",
+                       (key,rev,ts,action,len(events),len(rows),chain))
+        doc.update(after)
+        return doc
+
+    @staticmethod
+    def _records(db,key,table):
+        return [r[0] for r in db.execute(f"SELECT body FROM {table} WHERE run=?"
+                                        + (" ORDER BY seq" if table=="events" else " ORDER BY ts"), (key,))]
+
+    def snapshot(self,key):
+        with self.transaction() as db:
+            doc = self._read(db,key)
+            values = self._records(db,key,"events")
+            samples = self._records(db,key,"samples")
+            return doc, [json.loads(r) for r in samples],[json.loads(e) for e in values]
+
+    def verify(self,key):
+        with self.transaction() as db:
+            doc = self._read(db,key)
+            values = self._records(db,key,"events")
+            bars = self._records(db,key,"samples")
+            a,b,prev,rev = 0,0,"",0
+            for row in db.execute("SELECT * FROM journal WHERE run=? ORDER BY revision",(key,)):
+                rev += 1
+                x,y = a+row["event_count"],b+row["bar_count"]
+                prev = digest([prev,key,rev,row["ts"],row["action"],packed_hash(values[a:x]),
+                               packed_hash(bars[b:y])])
+                if prev != row["fingerprint"] or row["revision"]!=rev:
+                    raise IntegrityError("流水校验失败，请从备份恢复")
+                a,b = x,y
+            if (prev!=doc["chain"] or rev!=doc["revision"] or a!=len(values) or b!=len(bars)
+                    or b!=doc["state"]["bars"]):
+                raise IntegrityError("快照与流水不一致")
+            evidence = reconcile(doc["state"],(json.loads(e) for e in values))
+            return dict(evidence, ok=True, revision=rev, bars=b, checksum=prev)
+
+    def note(self,kind,body,run=None):
+        with self.transaction(True) as db:
+            db.execute("INSERT INTO notes(run,ts,kind,body) VALUES(?,?,?,?)",(run,now_ms(),kind,encode(body)))
+
+    def notes(self):
+        with self.transaction() as db:
+            return [dict(row) | {"body":json.loads(row["body"])}
+                    for row in db.execute("SELECT * FROM notes ORDER BY id DESC LIMIT 80")]
+
+    def report(self,key):
+        with self.transaction() as db:
+            row = db.execute("SELECT * FROM reports WHERE id=?",(safe_id(key),)).fetchone()
+            if not row:
+                raise ValueError("报告不存在")
+            body = json.loads(row["body"])
+            if digest(body)!=row["checksum"]:
+                raise IntegrityError("研究报告校验失败")
+            return body
+
+    def reports(self):
+        with self.transaction() as db:
+            return [dict(row) for row in db.execute(
+                "SELECT id,created,title FROM reports ORDER BY created DESC LIMIT 100")]
+
+    def add_report(self,key,title,body):
+        with self.transaction(True) as db:
+            db.execute("INSERT INTO reports VALUES(?,?,?,?,?)",(safe_id(key),now_ms(),title,encode(body),digest(body)))
+
+    def backup(self,path):
+        path=Path(path)
+        path.parent.mkdir(parents=True,exist_ok=True)
+        with path.open("xb"):
+            pass
+        with closing(self.connect()) as src, closing(sqlite3.connect(path)) as dest:
+            src.backup(dest)
+            if dest.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                raise IntegrityError("数据库备份校验失败")
+        return path

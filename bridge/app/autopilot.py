@@ -58,8 +58,7 @@ HANDOVER = {
 }
 STOP_CONFIRM_POLLS = 3  # consecutive polls below the stop line before stopping (about 9 s)
 PAUSED_CONFIRM_POLLS = 5  # polls without any portfolio value: OctoBot paused itself (backup stop)
-# Nothing trades while OctoBot is offline. A larger equity jump across a gap means OctoBot reset
-# the paper account to the profile's starting funds (seen after container re-creation), not a loss.
+# A gap may indicate a reset, a valuation issue or an actual loss. Never infer cash flows from it.
 RESET_JUMP = 0.05
 
 
@@ -130,6 +129,9 @@ class StrategyDesk:
         self._gap_check = False
         self._automation_key = None
         self._ai_wake = asyncio.Event()
+        self._switch_busy = False
+        self._verified_polls = 0
+        self._last_bar = None
         self._load()
         # survives bridge restarts, so a paper reset during a redeploy is still recognised
         self._equity_before_gap = (self.cfg.get("lastEquity") or {}).get("equity")
@@ -170,8 +172,17 @@ class StrategyDesk:
             try:
                 if self.c.link_bitget["ok"]:
                     candles = await self.c.bitget.candles(settings.regime_symbol, "1h", 200)
+                    candles = [row for row in candles if row[0] + 3600000 <= now_ms()]
+                    bar = candles[-1][0] if candles else None
+                    if bar is None or now_ms() - bar >= 7200000 or bar == self._last_bar:
+                        await asyncio.sleep(min(delay, 60))
+                        continue
+                    if self._last_bar is not None and bar != self._last_bar + 3600000:
+                        self.regime_trail.clear()
+                        self.ai_trail.clear()
                     verdict = radar.analyse(candles)
                     if verdict:
+                        self._last_bar = bar
                         verdict.update(symbol=settings.regime_symbol, ts=now_ms())
                         if not self.regime or self.regime["regime"] != verdict["regime"]:
                             self.c.add_log("info", f"指标行情雷达：{settings.regime_symbol}「{verdict['label']}」"
@@ -217,6 +228,9 @@ class StrategyDesk:
                     label = strategies.META.get(verdict["strategy"], {}).get("label", verdict["strategy"])
                     self.c.add_log("info", f"AI 行情判断：「{verdict['label']}」，建议 {label}"
                                            f"（置信度 {verdict['confidence']:.0%}）")
+                if self.ai_regime and self.ai_regime.get("bar") == self._last_bar:
+                    self.ai_trail = self.ai_trail[:-1]
+                verdict["bar"] = self._last_bar
                 self.ai_regime, self.ai_error = verdict, None
                 self.ai_trail = (self.ai_trail + [verdict])[-12:]
                 if self.cfg["scheme"] == "ai_regime":
@@ -243,6 +257,14 @@ class StrategyDesk:
             return "OctoBot 未连接"
         if c._mode() == "live" or c.profile.get("real"):
             return "当前为实盘：策略只能在 OctoBot 中手动切换"
+        if c._mode() != "paper":
+            return "无法确认当前为模拟盘"
+        if self.cfg.get("stopped") and self.cfg["stopped"].get("verified") is not True:
+            return "停止结果未核实，请检查账户并重试停止"
+        if self.cfg.get("reconcile"):
+            return "账户权益跳变，请先停止并核实账户"
+        if self._switch_busy:
+            return "切换操作正在执行"
         if self.switching:
             return "正在切换策略，请等待 OctoBot 重启完成"
         if self._stopping:
@@ -268,12 +290,18 @@ class StrategyDesk:
         current = c.profile.get("id")
         if pid == current:
             raise ValueError("已经在运行这个策略")
-        handover_note = await self._handover(pid)
-        await octo.select_profile(pid)
-        selected = (await asyncio.to_thread(octo.read_active_profile)).get("id")
-        if selected != pid:
-            raise ValueError("OctoBot 没有接受这个策略：新加入的策略需要先重启一次 OctoBot 才能被识别")
-        await octo.restart_bot()
+        self._switch_busy = True
+        try:
+            handover_note = await self._handover(pid)
+            if self._stopping or c._mode() != "paper" or not c.link_octobot["ok"]:
+                raise ValueError("账户状态发生变化，已阻止切换")
+            await octo.select_profile(pid)
+            selected = (await asyncio.to_thread(octo.read_active_profile)).get("id")
+            if selected != pid:
+                raise ValueError("OctoBot 没有接受这个策略，请检查配置")
+            await octo.restart_bot()
+        finally:
+            self._switch_busy = False
         self.switching = {"from": current, "to": pid, "label": target["label"], "by": by,
                           "since": now_ms(), "octoSince": c.link_octobot.get("since")}
         self.cfg.update(lastSwitch=now_ms(), lastSwitchTo=pid, lastSwitchInfo={
@@ -315,13 +343,17 @@ class StrategyDesk:
             note = f"交接规则：已卖出全部持币，只剩 {quote}（{status['equity']:.2f}）"
             if not saved:
                 self.c.add_log("risk", "OctoBot 30 秒内没有保存卖出后的模拟账户，重启后可能恢复成卖出前的持币，请切换后检查")
-                note += "；OctoBot 未及时保存模拟账户，请检查持仓"
+                self.cfg["reconcile"] = "模拟账户存盘超时"
+                self.save()
+                raise ValueError("OctoBot 未及时保存模拟账户，已阻止切换")
             return note
         problem = ("无法读取持仓，未能确认是否已卖出" if not status["known"] else
                    f"仍有 {status['orders']} 张挂单" if status["orders"] else
                    "仍有持币未卖出：" + "、".join(f"{k} {v:g}" for k, v in status["leftovers"].items()))
-        self.c.add_log("risk", f"交接清仓未完成：{problem}。切换仍会进行，请到 OctoBot 检查持仓")
-        return f"交接清仓未完成：{problem}"
+        self.c.add_log("risk", f"交接清仓未完成：{problem}。已阻止切换，请检查持仓")
+        self.cfg["reconcile"] = problem
+        self.save()
+        raise ValueError(f"交接清仓未完成：{problem}")
 
     def check_switch_done(self) -> None:
         sw = self.switching
@@ -345,12 +377,17 @@ class StrategyDesk:
     # ------------------------------------------------------------ schemes ---
     def _arm(self, scheme: str) -> None:
         equity = self.c.oct_equity_live
+        # Preserve the account-level day and peak across strategy changes.
+        today = self.cfg.get("day")
+        peak = self.cfg.get("peak")
         self.cfg.update(scheme=scheme, stopped=None,
                         baseline={"equity": equity, "ts": now_ms(), "scheme": scheme,
                                   # BTC price at the start: the daily report compares against holding BTC
                                   "btc": getattr(self.c, "prices", {}).get("BTC/USDT")} if equity else None,
-                        peak={"equity": equity, "ts": now_ms()} if equity else None,
-                        day={"date": trading_day(), "equity": equity} if equity else None)
+                        peak=peak if peak and (not equity or peak["equity"] >= equity)
+                        else ({"equity": equity, "ts": now_ms()} if equity else None),
+                        day=today if today and today.get("date") == trading_day()
+                        else ({"date": trading_day(), "equity": equity} if equity else None))
         self.save()
         self._automation_key = None  # push the safety net again
 
@@ -483,12 +520,7 @@ class StrategyDesk:
         if self.cfg["scheme"] not in ("ai_regime", "rule_regime") or self.cfg.get("stopped") or self.block_reason():
             return
         state = self.auto_state()
-        if starting:
-            # a freshly started scheme acts on the latest verdict without waiting for confirmations
-            verdict, _, _, ok = self._verdict()
-            if not verdict or self.c.profile.get("id") in ok or not state["target"]:
-                return
-        elif not state["ready"]:
+        if not state["ready"] or (self._last_bar and now_ms() - self._last_bar >= 7200000):
             return
         verdict = self._verdict()[0]
         source = "AI" if self.cfg["scheme"] == "ai_regime" else "行情雷达"
@@ -544,8 +576,12 @@ class StrategyDesk:
         """Called after each successful OctoBot poll."""
         c = self.c
         live = c.oct_equity_live
+        if c._mode() != "paper":
+            self._breaches = self._blind = 0
+            return
         if fresh_connection:
             self._connected_at = now_ms()
+            self._verified_polls = 0
             self._gap_check = self._equity_before_gap is not None
             marker = self._new_backup_stop()
             if marker and not self._stopping:
@@ -556,6 +592,9 @@ class StrategyDesk:
                 self._stop_task = asyncio.create_task(self.record_backup_stop(marker))
                 return
         settling = now_ms() - self._connected_at < 60 * 1000
+        if not settling and (self.cfg.get("stopped") or {}).get("awaitRestart"):
+            await self._verify_restart()
+            return
         if live and not settling:
             if self._gap_check:
                 self._gap_check = False
@@ -575,7 +614,7 @@ class StrategyDesk:
         # ignore the first minute and require the breach on several polls in a row
         self._breaches = self._breaches + 1 if breach and not settling else 0
         armed = bool(line) and not self.cfg.get("stopped") and not self._stopping and c._mode() == "paper"
-        if self._breaches >= STOP_CONFIRM_POLLS and armed:
+        if self._breaches >= STOP_CONFIRM_POLLS and armed and not self._switch_busy:
             self._stopping = True  # set before the task starts so the next poll does not fire twice
             self._stop_task = asyncio.create_task(self.execute_stop(rule=rule))
             return
@@ -591,27 +630,25 @@ class StrategyDesk:
             await self._sync_safety_net()
 
     def _check_paper_reset(self, before: float, after: float) -> None:
-        """Rebase the stop-loss when OctoBot reset the paper account instead of liquidating it."""
+        """Preserve account risk limits until the user can verify a discontinuity."""
         base = self.cfg.get("baseline")
         if not base or self.c._mode() != "paper" or self.cfg.get("stopped"):
+            return
+        if not before or before <= 0:
             return
         change = (after - before) / before
         if abs(change) <= RESET_JUMP:
             return
-        old = base.get("equity")
-        self.cfg["baseline"] = {"equity": after, "ts": now_ms(), "scheme": self.cfg["scheme"], "rebased": True}
-        self.cfg["peak"] = {"equity": after, "ts": now_ms()}
-        self.cfg["day"] = {"date": trading_day(), "equity": after}
+        msg = f"重连前后权益从 {before:.2f} 变为 {after:.2f}（{change:+.1%}），保留原止损线，暂停切换。请停止并核对账户。"
+        self.cfg["reconcile"] = msg
         self.save()
-        self._breaches = 0
-        self.c.add_log("risk", f"OctoBot 重启前后模拟资金从 {before:.2f} 变为 {after:.2f}（{change:+.1%}），离线期间不会交易，"
-                               f"判断为 OctoBot 重置了模拟资金而不是亏损；止损起点由 {old:.2f} 改为 {after:.2f}")
+        self.c.add_log("risk", msg)
 
     async def _sync_safety_net(self) -> None:
         c = self.c
         pct = self.cfg["stopLoss"].get(self.cfg["scheme"], 0) if not self.cfg.get("stopped") else 0
-        if c.profile.get("id") == IDLE_PROFILE:
-            pct = 0  # 观望 holds only USDT and never trades: nothing for a backup stop to protect
+        if c.profile.get("id") == IDLE_PROFILE and self.cfg.get("handover") != "keep":
+            pct = 0
         if c._mode() != "paper" or self._stopping:
             return
         key = (c.link_octobot.get("since"), c.profile.get("id"), pct)
@@ -720,10 +757,9 @@ class StrategyDesk:
         """What is still open after the clear phase, read from OctoBot itself."""
         orders = await octo.orders()
         held = await octo.holdings()
-        if held is None:
+        if not held or quote not in held or held[quote]["value"] <= 0:
             return {"known": False, "orders": len(orders), "leftovers": {}, "equity": None}
-        leftovers = {cur: round(h["total"], 8) for cur, h in held.items()
-                     if cur != quote and h["value"] >= DUST_VALUE}
+        leftovers = {cur: h["total"] for cur, h in held.items() if cur != quote and h["total"] > 0}
         return {"known": True, "orders": len(orders), "leftovers": leftovers,
                 "equity": sum(h["value"] for h in held.values())}
 
@@ -756,6 +792,8 @@ class StrategyDesk:
             await octo.save_automations(automation_config())
             await octo.start_automations()
             self._automation_key = None  # the safety net is pushed again on the next sync
+        if clean_polls < 2 and status["known"] and not status["orders"] and not status["leftovers"]:
+            status["known"] = False
         return status
 
     def _stop_message(self, rule: str, equity: float) -> tuple[str, float, float | None]:
@@ -799,8 +837,9 @@ class StrategyDesk:
             # 2. park on 观望 with a restart instead of pausing: a paused OctoBot saves its paper
             #    account without an ending portfolio and resets it to the starting funds on the next
             #    start. 观望 places no orders, so trading stops the same way.
-            if c._mode() == "paper":
-                await self._wait_paper_saved(sold_at)
+            if c._mode() != "paper" or not c.link_octobot.get("ok"):
+                raise octo.OctoBotError("清仓后无法确认模拟盘")
+            saved = await self._wait_paper_saved(sold_at)
             octo_since = c.link_octobot.get("since")
             await octo.select_profile(IDLE_PROFILE)
             await octo.restart_bot()
@@ -813,7 +852,6 @@ class StrategyDesk:
             c.add_log("risk", f"{what}执行出错：{err}。请立即在 OctoBot 中手动撤单、卖出并停止策略")
             self._stopping = False
             return
-        verified = status["known"] and not status["orders"] and not status["leftovers"]
         problem = None
         if not status["known"]:
             problem = "无法读取 OctoBot 持仓，未能确认是否全部卖出"
@@ -821,14 +859,45 @@ class StrategyDesk:
             problem = f"仍有 {status['orders']} 张挂单未撤销"
         elif status["leftovers"]:
             problem = "仍有持币未卖出：" + "、".join(f"{k} {v:g}" for k, v in status["leftovers"].items())
-        self.cfg["stopped"].update(verified=verified, problem=problem, finalEquity=status.get("equity"))
+        elif not saved:
+            problem = "存盘超时，需重启后检查账户并重试停止"
+        self._verified_polls = 0
+        self.cfg["stopped"].update(verified=False if problem else None, problem=problem,
+                                   awaitRestart=not problem, previousStart=octo_since,
+                                   expectedEquity=status.get("equity"))
         self.save()
-        if verified:
-            c.add_log("risk", f"{what}完成并已核实：挂单已撤销，只剩 {quote}（{status['equity']:.2f}）；"
-                              "OctoBot 正在切换到「观望」并重启，不会再下单")
+        if not problem:
+            c.add_log("risk", f"{what}已请求，重启后将复核持仓、余额与挂单")
         else:
             c.add_log("risk", f"{what}未完全执行：{problem}。OctoBot 正在切换到「观望」，请立即到 OctoBot 检查并手动处理")
         self._stopping = False
+
+    async def _verify_restart(self) -> None:
+        c, stop = self.c, self.cfg["stopped"]
+        since = c.link_octobot.get("since")
+        if not since or since == stop.get("previousStart") or c.profile.get("id") != IDLE_PROFILE:
+            self._verified_polls = 0
+            return
+        try:
+            status = await self._liquidation_status(c.profile.get("referenceMarket", "USDT"))
+        except octo.OctoBotError:
+            self._verified_polls = 0
+            return
+        ok = (status["known"] and not status["orders"] and not status["leftovers"]
+              and abs(status["equity"] - stop["expectedEquity"]) <= 0.01
+              and c.oct_equity_live and abs(c.oct_equity_live - status["equity"]) <= 0.01)
+        self._verified_polls = self._verified_polls + 1 if ok else 0
+        if not ok:
+            stop.update(verified=False, problem="重启后余额、持仓或挂单不符，请核对后重试停止")
+        elif self._verified_polls >= 2:
+            stop.update(verified=True, finalEquity=status["equity"], problem=None)
+            self.cfg.pop("reconcile", None)
+            self._gap_check = False
+            self.c.add_log("ok", "停止完成，重启后连续两次已核实余额、挂单和观望配置")
+        else:
+            return
+        stop["awaitRestart"] = False
+        self.save()
 
     async def halt(self) -> str:
         """Stop by hand the same verified way a stop-loss does: cancel, sell, check, park on 观望."""
@@ -841,7 +910,7 @@ class StrategyDesk:
             raise ValueError("OctoBot 没有在模拟盘交易，不需要停止")
         if self._stopping:
             raise ValueError("正在执行止损或停止")
-        if self.switching:
+        if self.switching or self._switch_busy:
             raise ValueError("正在切换策略，请等待 OctoBot 重启完成")
         self._stopping = True  # before the task starts, so a second click is refused
         self._stop_task = asyncio.create_task(self.execute_stop(rule="manual"))

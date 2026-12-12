@@ -118,6 +118,14 @@ class StopLossTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fake.calls[-2:], [("select", "astra_idle"), ("restart",)])
         self.assertEqual(self.desk.switching["to"], "astra_idle")       # banner and alerts know it is planned
         stopped = self.desk.cfg["stopped"]
+        self.assertIsNone(stopped["verified"])
+        self.assertTrue(stopped["awaitRestart"])
+        self.c.link_octobot["since"] = "B"
+        self.c.profile["id"] = "astra_idle"
+        self.c.oct_equity_live = 1990
+        await self.desk._verify_restart()
+        self.assertIsNone(stopped["verified"])
+        await self.desk._verify_restart()
         self.assertTrue(stopped["verified"])
         self.assertIsNone(stopped["problem"])
         self.assertEqual(stopped["finalEquity"], 1990.0)
@@ -200,15 +208,15 @@ class StopLossTests(unittest.IsolatedAsyncioTestCase):
             await self.desk.on_octobot_sync(False)
         await asyncio.sleep(0)
 
-    async def test_paper_reset_across_a_gap_rebases_instead_of_stopping(self):
+    async def test_unexplained_gap_preserves_limits_and_triggers_stop(self):
         self.use(FakeOctoBot())
         self.desk.cfg["baseline"]["equity"] = 2200.0
         with patch.object(self.desk, "execute_stop", self._record_stop),                 patch.object(self.desk, "_sync_safety_net", self._noop):
             await self._gap(2200.0, 1000.0)
-        self.assertFalse(self.stops)
-        self.assertEqual(self.desk.cfg["baseline"]["equity"], 1000.0)
-        self.assertTrue(self.desk.cfg["baseline"]["rebased"])
-        self.assertIn("重置了模拟资金", self.c.logs[-1][1])
+        self.assertTrue(self.stops)
+        self.assertEqual(self.desk.cfg["baseline"]["equity"], 2200.0)
+        self.assertIn("reconcile", self.desk.cfg)
+        self.assertIn("保留原止损线", self.c.logs[-1][1])
 
     async def test_small_move_across_a_gap_still_counts(self):
         self.use(FakeOctoBot())
@@ -259,8 +267,9 @@ class StopLossTests(unittest.IsolatedAsyncioTestCase):
         self._switchable(fake)
         self.fixed_save_time = 1.0                          # OctoBot never wrote after the sale
         with patch.object(autopilot.StrategyDesk, "_wait_paper_saved", self._never_saved):
-            result = await self.desk.switch("astra_idle")
-        self.assertIn("未及时保存", result)
+            with self.assertRaisesRegex(ValueError, "未及时保存"):
+                await self.desk.switch("astra_idle")
+        self.assertNotIn(("restart",), fake.calls)
         self.assertTrue(any("恢复成卖出前的持币" in m for _, m in self.c.logs))
 
     async def _never_saved(self, *_a, **_k):
@@ -302,14 +311,42 @@ class StopLossTests(unittest.IsolatedAsyncioTestCase):
         await self.desk.switch("astra_idle")
         self.assertFalse([c for c in fake.calls if c[0] == "save"])
 
-    async def test_failed_handover_is_reported_and_switch_continues(self):
+    async def test_failed_handover_is_reported_and_switch_refused(self):
         fake = FakeOctoBot(sells=False)
         self._switchable(fake)
         with patch.object(autopilot, "CLEAR_TIMEOUT", 0.05):
-            result = await self.desk.switch("astra_idle")
-        self.assertIn("交接清仓未完成", result)
-        self.assertIn(("select", "astra_idle"), fake.calls)
+            with self.assertRaisesRegex(ValueError, "交接清仓未完成"):
+                await self.desk.switch("astra_idle")
+        self.assertNotIn(("select", "astra_idle"), fake.calls)
         self.assertTrue(any("交接清仓未完成" in m for _, m in self.c.logs))
+
+    async def test_invalid_exchange_evidence_never_verifies(self):
+        for broken in ("---", "nan", "inf", "0", "-1"):
+            self.assertIsNone(octo.parse_holdings(PAGE.replace("1320.5", broken)))
+        self.assertIsNone(octo.parse_holdings(PAGE.replace("symbol-holding", "legacy", 1)))
+        with patch.object(octo, "call", return_value={"error": "unavailable"}):
+            with self.assertRaises(octo.OctoBotError):
+                await octo.orders()
+        with patch.object(octo, "call", return_value=[{"time": 10, "value": "999"}]):
+            self.assertIsNone(await octo.portfolio_value("USDT"))
+
+    async def test_stop_with_unsaved_account_blocks_reentry(self):
+        fake = FakeOctoBot()
+        self.use(fake)
+        with patch.object(autopilot.StrategyDesk, "_wait_paper_saved", self._never_saved):
+            await self.desk.execute_stop(rule="manual")
+        self.assertIs(self.desk.cfg["stopped"]["verified"], False)
+        self.desk.switching = None
+        self.assertIn("未核实", self.desk.block_reason())
+
+    async def test_unexpected_balance_after_restart_blocks_verified(self):
+        self.use(FakeOctoBot())
+        await self.desk.execute_stop(rule="manual")
+        self.c.link_octobot["since"] = "B"
+        self.c.profile["id"] = "astra_idle"
+        self.c.oct_equity_live = 1000
+        await self.desk._verify_restart()
+        self.assertIs(self.desk.cfg["stopped"]["verified"], False)
 
     def test_bad_handover_rule_is_refused(self):
         with self.assertRaises(ValueError):

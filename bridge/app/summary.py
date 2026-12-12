@@ -39,6 +39,10 @@ def numbers(c) -> dict:
 
 
 def _stopped_story(st: dict, quote: str) -> dict:
+    if st.get("verified") is None:
+        return {"tone": "bad", "kind": "stopped", "title": "停止后待核实",
+                "lines": [st.get("problem") or "尚未确认挂单、余额和运行配置"],
+                "next": "检查 OctoBot，未确认前不能启动新策略"}
     rule = st.get("rule") or "base"
     label = st.get("ruleLabel") or RULE_LABELS.get(rule, "止损")
     if st.get("by") == "octobot":
@@ -109,12 +113,12 @@ def story(c) -> dict:
                 "lines": lines, "next": "不用操作，完成后这里会自动更新"}
     if not c.link_octobot.get("ok"):
         return {"tone": "bad", "kind": "offline", "title": "连不上 OctoBot",
-                "lines": [f"原因：{c.link_octobot.get('error') or '无响应'}", "期间不会交易，止损也无法执行"],
+                "lines": [f"原因：{c.link_octobot.get('error') or '无响应'}", "交易状态未知，桥接止损不可用"],
                 "next": "打开设置 → 系统体检查看处理办法"}
     if cfg.get("stopped"):
         return _stopped_story(cfg["stopped"], quote)
     if c.profile.get("id") == IDLE_PROFILE:
-        lines = ["没有挂单，也不会下单"]
+        lines = ["策略不再开新单。观望可能保留持仓，请核实余额与挂单。"]
         if sw_line:
             lines.append(sw_line)
         return {"tone": "info", "kind": "idle", "title": "观望中，没有交易", "lines": lines,

@@ -16,6 +16,7 @@ import asyncio
 import glob
 import http.cookiejar
 import json
+import math
 import os
 import re
 import threading
@@ -123,7 +124,9 @@ async def version() -> str:
 
 async def orders() -> list[dict]:
     res = await call("GET", "/api/orders")
-    return res if isinstance(res, list) else []
+    if not isinstance(res, list) or any(not isinstance(x, dict) or not x.get("id") for x in res):
+        raise OctoBotError("挂单快照不完整，不能判定空仓")
+    return res
 
 
 async def trades() -> list[dict]:
@@ -153,6 +156,11 @@ async def portfolio_value(currency: str) -> float | None:
         return None
     try:
         value = float(res[-1]["value"])
+        ts = float(res[-1]["time"])
+        if ts > 1e11:
+            ts /= 1000
+        if not math.isfinite(value) or not -30 <= time.time() - ts <= 180:
+            return None
     except (KeyError, TypeError, ValueError):
         return None
     return value if value > 0 else None  # OctoBot reports 0 while it starts up
@@ -169,18 +177,29 @@ def parse_holdings(page: str) -> dict[str, dict] | None:
     OctoBot has no JSON endpoint for current holdings. None when the table is absent
     (paused trader, page changed); an empty dict is never returned for a real account.
     """
-    if 'id="holdings-table"' not in page:
+    table = re.search(r'<table\b[^>]*\bid="holdings-table"[^>]*>(.*?)</table>', page, re.S)
+    if not table:
+        return None
+    body = table.group(1)
+    rows = _ROW.findall(body)
+    # A truncated page, changed template or unrecognised coin row is unknown, not zero.
+    if not rows or len(rows) != len(re.findall(r"<tr\b[^>]*>\s*<td\b", body)):
         return None
     out: dict[str, dict] = {}
-    for row in _ROW.findall(page):
+    for row in rows:
         symbol = _SYMBOL.search(row)
         cells = [re.sub(r"<[^>]+>", "", c).strip() for c in _CELL.findall(row)]
         if not symbol or len(cells) < 3:
-            continue
+            return None
         try:
-            out[symbol.group(1).upper()] = {"total": float(cells[1]), "value": float(cells[2])}
+            name = symbol.group(1).upper()
+            total, value = float(cells[1]), float(cells[2])
+            if (name in out or not all(math.isfinite(v) and v >= 0 for v in (total, value))
+                    or (total > 0) != (value > 0)):
+                return None
+            out[name] = {"total": total, "value": value}
         except ValueError:
-            continue
+            return None
     return out or None
 
 

@@ -144,7 +144,7 @@
   function btLine(bt, key) {
     const r = bt && bt.results && bt.results[key];
     if (!r) return '';
-    return `回测 ${bt.span.slice(0, 7)}–${bt.span.slice(-10, -3)}（含 ${(bt.fee * 100).toFixed(1)}% 手续费）：<b class="${r.ret >= 0 ? 'pos' : 'neg'}">${pct(r.ret)}</b> · 回撤 ${(r.dd * 100).toFixed(0)}%　｜　持有 BTC ${pct(bt.btc.ret)} · 回撤 ${(bt.btc.dd * 100).toFixed(0)}%`;
+    return `旧版近似回测（未含账户止损） ${bt.span.slice(0, 7)}–${bt.span.slice(-10, -3)}（含 ${(bt.fee * 100).toFixed(1)}% 手续费）：<b class="${r.ret >= 0 ? 'pos' : 'neg'}">${pct(r.ret)}</b> · 回撤 ${(r.dd * 100).toFixed(0)}%　｜　持有 BTC ${pct(bt.btc.ret)} · 回撤 ${(bt.btc.dd * 100).toFixed(0)}%`;
   }
 
   function schemeWarning(scheme, st) {

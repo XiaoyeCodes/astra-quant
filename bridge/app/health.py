@@ -88,11 +88,14 @@ def checks(c) -> list[dict]:
     lines = desk.risk_lines()
     stopped = desk.cfg.get("stopped")
     on_idle = c.profile.get("id") == "astra_idle"
-    if stopped and on_idle:
+    if stopped and not stopped.get("verified"):
+        out.append(_check("risk", "止损", BAD, "停止后尚未核实余额和挂单",
+                          "请在 OctoBot 检查并重试停止，勿启动新策略"))
+    elif stopped and on_idle:
         out.append(_check("risk", "止损", WARN, f"已因「{stopped.get('ruleLabel') or '最大止损'}」停止，当前观望",
                           "确认原因后，在设置里重新启动一个方案"))
     elif on_idle:
-        out.append(_check("risk", "止损", OK, "观望中，没有持仓风险"))
+        out.append(_check("risk", "止损", WARN, "观望仅停止下新单，仍需核实持仓和挂单"))
     elif not any(v is not None for v in lines.values()):
         out.append(_check("risk", "止损", WARN, "当前方案没有设置任何止损线",
                           "在设置 → 交易方案里填最大止损或回撤止损"))

@@ -1,0 +1,282 @@
+"""Public Bitget spot data. One UTC hourly timeline, immutable closed candles."""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import NamedTuple
+
+HOUR = 3600_000
+SYMBOLS = ("BTCUSDT", "ETHUSDT", "SOLUSDT")
+# Conservative static backtest assumptions, replaced by a frozen instrument snapshot when available.
+DEFAULT_RULES = {
+    "BTCUSDT": {"price": 2, "size": 6, "min": 5.0},
+    "ETHUSDT": {"price": 2, "size": 4, "min": 5.0},
+    "SOLUSDT": {"price": 2, "size": 3, "min": 5.0},
+}
+
+
+class DataError(ValueError):
+    pass
+
+
+class Bar(NamedTuple):
+    t: int
+    o: float
+    h: float
+    l: float
+    c: float
+    v: float
+
+
+def now_ms():
+    return time.time_ns() // 1_000_000
+
+
+def boundary():
+    # Allow the venue a short grace period to finalise the just closed bar.
+    return (now_ms() - 15_000) // HOUR * HOUR
+
+
+def encode(value):
+    return json.dumps(value, allow_nan=False, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def digest(value):
+    return hashlib.sha256(encode(value).encode()).hexdigest()
+
+
+def atomic(path: Path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", delete=False) as f:
+            tmp = Path(f.name)
+            f.write(encode(value))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
+
+
+def validate(rows, end):
+    bars = []
+    for row in rows:
+        try:
+            if not isinstance(row, (list, tuple)) or len(row) < 6 or any(isinstance(x, bool) for x in row[:6]):
+                raise DataError("字段不足")
+            b = Bar(int(row[0]), *(float(v) for v in row[1:6]))
+            if b.t != float(row[0]) or b.t % HOUR or b.t < 0:
+                raise DataError("时标无效")
+        except (TypeError, OverflowError, ValueError) as exc:
+            raise DataError("K 线格式无效") from exc
+        if not (all(math.isfinite(x) for x in b[1:]) and 0 < b.l <= min(b.o, b.c)
+                and max(b.o, b.c) <= b.h and b.v >= 0):
+            raise DataError(f"{b.t} 行情数值无效")
+        if b.t + HOUR <= end:
+            bars.append(b)
+    bars.sort()
+    for x, y in zip(bars, bars[1:]):
+        if y.t != x.t + HOUR:
+            raise DataError(f"小时数据重复或缺失，位置 {x.t} → {y.t}")
+    return bars
+
+
+def aggregate(rows, hours):
+    if hours not in (1, 4, 24):
+        raise DataError("仅支持 UTC 1h、4h、1d")
+    if hours == 1:
+        return rows
+    if not rows:
+        return []
+    offset = (-rows[0].t // HOUR) % hours
+    result = []
+    for i in range(offset, len(rows) - hours + 1, hours):
+        group = rows[i:i+hours]
+        result.append(Bar(group[0].t, group[0].o, max(b.h for b in group), min(b.l for b in group),
+                          group[-1].c, sum(b.v for b in group)))
+    return result
+
+
+def align(series, hours=1, start=None, end=None):
+    """Only trim non-overlapping tails. Never forward-fill missing market data."""
+    if not series or any(not bars for bars in series.values()):
+        raise DataError("缺少本地行情，请同步后再试")
+    first = max([bars[0].t for bars in series.values()] + [start or 0])
+    last = min(bars[-1].t + HOUR for bars in series.values())
+    if end is not None:
+        last = min(last, end)
+    out = {s: aggregate(bars[(first-bars[0].t)//HOUR:(last-bars[0].t)//HOUR], hours)
+           for s, bars in series.items()}
+    if first >= last or any(not rows for rows in out.values()):
+        raise DataError("缺少共同时间区间")
+    reference = next(iter(out.values()))
+    if any(len(v) != len(reference) or v[0].t != reference[0].t or v[-1].t != reference[-1].t
+           or any(b.t - a.t != HOUR * hours for a, b in zip(v, v[1:])) for v in out.values()):
+        raise DataError("行情未对齐")
+    return out
+
+
+class PublicFeed:
+    base = "https://api.bitget.com/api/v3/market/"
+    _rate = threading.Lock()
+    _last_call = 0.0
+
+    def __init__(self, proxy=""):
+        self.proxy = proxy
+
+    def get(self, endpoint, **params):
+        if endpoint not in ("instruments", "candles", "history-candles", "tickers"):
+            raise DataError("仅允许公开行情")
+        url = self.base + endpoint + "?" + urllib.parse.urlencode(dict(category="SPOT", **params))
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({"https": self.proxy}) if self.proxy
+                                             else urllib.request.ProxyHandler())
+        for n in range(4):
+            with self._rate:
+                time.sleep(max(0, self._last_call + 0.12 - time.monotonic()))
+                PublicFeed._last_call = time.monotonic()
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": "ASTRA/2.0"})
+                with opener.open(req, timeout=9) as response:
+                    payload = json.load(response)
+                if payload.get("code") == "00000" and isinstance(payload.get("data"), list):
+                    return payload["data"]
+                if payload.get("code") not in ("429", "40010", "40725"):
+                    raise DataError("公开行情请求被交易所拒绝")
+            except (OSError, json.JSONDecodeError, urllib.error.URLError):
+                pass
+            if n < 3:
+                time.sleep(2 ** n)
+        raise DataError("公开行情暂不可用，检查代理和网络后重试")
+
+    def rules(self, symbol):
+        info = next((x for x in self.get("instruments", symbol=symbol) if x["symbol"] == symbol), {})
+        if info.get("status") != "online":
+            raise DataError(f"{symbol} 未开放交易")
+        rule = {"price": int(info["pricePrecision"]), "size": int(info["quantityPrecision"]),
+                "min": float(info["minOrderAmount"])}
+        if not (0 <= rule["price"] <= 10 and 0 <= rule["size"] <= 10 and 0 < rule["min"] < 1e6):
+            raise DataError("交易精度或最小金额异常")
+        return rule
+
+    def segment(self, symbol, start, end):
+        """Fetch backwards by timestamp. A page may contain the boundary candle."""
+        out = {}
+        cursor = end
+        while cursor > start:
+            data = self.get("history-candles", symbol=symbol, interval="1H", endTime=cursor,
+                            limit=min(100, (cursor-start)//HOUR + 1))
+            page = validate(data, cursor)
+            if not page:
+                raise DataError(f"{symbol} 未返回 {cursor} 之前的数据")
+            for b in page:
+                if start <= b.t < end:
+                    out[b.t] = b
+            cursor = page[0].t
+        if len(out) != (end-start)//HOUR:
+            raise DataError(f"{symbol} 行情有缺口，请稍后重试")
+        return validate(list(out.values()), end)
+
+
+class Market:
+    """Reader for the existing data/candles archive plus a separate, write-on-success V2 cache."""
+
+    def __init__(self, root, feed=None):
+        self.root = Path(root)
+        self.feed = feed or PublicFeed()
+        self.folder = self.root / "studio" / "market"
+        self.lock = threading.Lock()
+        self._cache = {}
+        self._read_lock = threading.RLock()
+
+    def path(self, symbol):
+        if symbol not in SYMBOLS:
+            raise DataError("交易对未开放")
+        return self.folder / f"{symbol}.json"
+
+    def read(self, symbol, end=None):
+        path = self.path(symbol)
+        if not path.exists():
+            path = self.root / "candles" / f"{symbol}_1h.json"
+        if not path.exists():
+            return []
+        end = boundary() if end is None else end
+        with self._read_lock:
+            key = (path, path.stat().st_mtime_ns, end)
+            cached = self._cache.get(symbol)
+            if cached and cached[0] == key:
+                return cached[1]
+            bars = validate(json.loads(path.read_text(encoding="utf-8")), end)
+            self._cache[symbol] = (key, bars)
+            return bars
+
+    def instruments(self):
+        path = self.folder / "instruments.json"
+        if not path.exists():
+            return {"ts": None, "rules": DEFAULT_RULES}
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def summary(self):
+        result = {}
+        for sym in SYMBOLS:
+            try:
+                rows = self.read(sym)
+                result[sym] = dict(count=len(rows), start=rows[0].t if rows else None,
+                                   end=rows[-1].t + HOUR if rows else None,
+                                   current=bool(rows and rows[-1].t+HOUR == boundary()),
+                                   close=rows[-1].c if rows else None,
+                                   change=rows[-1].c / rows[-25].c - 1 if len(rows) > 24 else None,
+                                   source="Bitget V3 / 本地缓存" if self.path(sym).exists() else "原始缓存")
+            except (OSError, ValueError):
+                result[sym] = dict(count=0, current=False, error="行情校验失败")
+        return result
+
+    def data(self, symbols, hours=1, start=None, end=None):
+        bound = boundary()
+        return align({s:self.read(s, bound) for s in symbols}, hours, start, end)
+
+    def sync(self, days=90):
+        if not isinstance(days, int) or not 1 <= days <= 2000:
+            raise DataError("同步区间必须在 1 到 2000 天之间")
+        if not self.lock.acquire(blocking=False):
+            raise DataError("已有同步任务")
+        try:
+            end = boundary()
+            start = end-days*24*HOUR
+
+            def update(sym):
+                old = self.read(sym, end)
+                if not old or old[-1].t + HOUR < start:
+                    # Keep the intervening period too. Never truncate or silently splice a gap.
+                    left = old[-1].t + HOUR if old else start
+                    rows = old + self.feed.segment(sym, left, end)
+                else:
+                    before = self.feed.segment(sym, start, old[0].t) if start < old[0].t else []
+                    after = self.feed.segment(sym, old[-1].t + HOUR, end) if old[-1].t + HOUR < end else []
+                    rows = before + old + after
+                if not rows or rows[-1].t + HOUR != end:
+                    raise DataError(f"{sym} 未同步到最新收盘")
+                return sym, validate(rows, end), self.feed.rules(sym)
+
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                updates = list(pool.map(update, SYMBOLS))
+            with self._read_lock:
+                for sym, rows, _ in updates:
+                    atomic(self.path(sym), rows)
+                    self._cache.pop(sym, None)
+                atomic(self.folder / "instruments.json",
+                       {"ts": now_ms(), "rules": {sym: spec for sym, _, spec in updates}})
+            return self.summary()
+        finally:
+            self.lock.release()

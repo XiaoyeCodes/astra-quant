@@ -140,10 +140,12 @@ class SummaryTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(autopilot.asyncio, "sleep", ok):
             await self.c.desk.execute_stop(rule="manual")
         st = self.c.desk.cfg["stopped"]
-        self.assertEqual((st["rule"], st["ruleLabel"], st["verified"]), ("manual", "手动停止", True))
+        self.assertEqual((st["rule"], st["ruleLabel"], st["verified"]), ("manual", "手动停止", None))
         self.assertEqual(summary.story(self.c)["kind"], "switching")  # OctoBot restarting on 观望
         self.c.desk.switching = None
         self.c.profile = {"id": "astra_idle", "referenceMarket": "USDT"}
+        self.assertEqual(summary.story(self.c)["title"], "停止后待核实")
+        st.update(verified=True, finalEquity=1000.0)
         self.assertEqual(summary.story(self.c)["title"], "已手动停止交易")
 
 

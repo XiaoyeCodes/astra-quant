@@ -72,7 +72,10 @@
     try {
       msg('正在保存止损…');
       await A.feed.strategy('risk', Object.assign({ scheme: 'manual' }, W.risk));
-      if (st.current === W.pick) {
+      if (st.current === W.pick && st.scheme !== 'manual') {
+        await A.feed.strategy('scheme', {scheme: 'manual'});
+        msg('已改为手动方案，止损已保存。', true);
+      } else if (st.current === W.pick) {
         msg('止损已保存。这个策略已经在运行，不需要切换。', true);
       } else {
         msg('正在切换策略…');
@@ -111,7 +114,7 @@
       const bt = st.backtest || {}, btc = (bt.btc || {}).ret;
       const rows = CHOICES.map((id) => (st.list || []).find((x) => x.id === id)).filter(Boolean);
       if (!W.pick) W.pick = (rows.find((x) => x.recommended) || rows[0] || {}).id;
-      body.innerHTML = `<p>选一个在模拟盘运行的策略。回测是 ${A.esc((bt.span || '').slice(0, 7))} 起两年、含手续费的结果，同期持有 BTC ${pct(btc)}。</p>
+      body.innerHTML = `<p>模拟盘预设。下列数据来自旧版近似回测，未包含账户级止损，不能代表插件业绩。同期持有 BTC ${pct(btc)}。</p>
         <div class="wz-pick">${rows.map((x) => {
           const r = (bt.results || {})[x.id];
           return `<label class="wz-opt${W.pick === x.id ? ' on' : ''}"><input type="radio" name="wzPick" value="${x.id}"${W.pick === x.id ? ' checked' : ''}>

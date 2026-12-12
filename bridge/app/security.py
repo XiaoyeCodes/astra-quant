@@ -30,13 +30,18 @@ class LocalOnlyGuard:
         self.app = app
         self.allowed = {h.strip().lower().strip("[]") for h in allowed_hosts if h.strip()}
 
-    def _origin_ok(self, origin: str | None) -> bool:
+    def _origin_ok(self, origin: str | None, host: str, scheme: str) -> bool:
         if origin is None:
             return True  # not a browser cross-site request (curl, health checks, tests)
         if origin == "null":
             return False  # sandboxed iframes, file:// pages
-        parts = urlsplit(origin)
-        return parts.scheme in ("http", "https") and (parts.hostname or "") in self.allowed
+        try:
+            parts = urlsplit(origin)
+            return (parts.scheme == {"ws": "http", "wss": "https"}.get(scheme, scheme)
+                    and parts.netloc.lower() == host.lower()
+                    and (parts.hostname or "") in self.allowed)
+        except ValueError:
+            return False
 
     async def __call__(self, scope, receive, send) -> None:
         if scope["type"] not in ("http", "websocket"):
@@ -47,7 +52,7 @@ class LocalOnlyGuard:
         if _host_name(headers.get("host", "")) not in self.allowed:
             reason = "host not allowed"
         elif scope["type"] == "websocket" or scope.get("method") in UNSAFE_METHODS:
-            if not self._origin_ok(headers.get("origin")):
+            if not self._origin_ok(headers.get("origin"), headers.get("host", ""), scope.get("scheme", "http")):
                 reason = "cross-origin request refused"
             elif scope["type"] == "http":
                 ctype = headers.get("content-type", "").split(";")[0].strip().lower()

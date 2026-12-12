@@ -23,19 +23,20 @@ UNAVAILABLE_PRESETS = {
 
 # The strategy offered to beginners (simple home, first-use wizard): best fee-aware backtest
 # with a small drawdown in sideways markets (docs/BACKTEST_2026-10-26.md). Decided 2026-10-27.
-RECOMMENDED = "astra_spot_grid"
+RECOMMENDED = None  # Historical proxy runs are not execution evidence.
 
 # family: drives how the cockpit draws the strategy (grid band, DCA ladder, signals, basket, ai)
 # regimes: market regimes the strategy is suited to (see regime.py)
 META: dict[str, dict] = {
     "astra_spot_grid": {"label": "现货网格", "family": "grid", "regimes": ["range"],
-                        "summary": "区间内等距挂单，成交后挂反向单赚差价。震荡市稳定，单边行情会被套或卖飞。"},
+                        "summary": "区间内等距挂单，成交后挂反向单。价格脱离区间可能长期不成交。",
+                        "caution": "固定间距与起始仓位和旧回测不同，区间外有持仓或踏空风险。"},
     "astra_trailing_grid": {"label": "移动网格", "family": "grid", "regimes": ["range", "up"],
                             "summary": "网格随价格突破上沿整体上移，震荡上行时不踏空；急跌一样被套。"},
     "astra_staggered": {"label": "阶梯挂单", "family": "grid", "regimes": ["range"],
                         "summary": "超宽区间按比例间距挂单，不易跑出区间；资金分散，单格利润低。"},
     "astra_spot_dca": {"label": "分批补仓", "family": "dca", "regimes": ["range", "down"],
-                       "summary": "保守参数：3 天一轮，每跌 5% 补一单，均价上方 4% 止盈、下方 8% 止损，最多半仓。熊市少亏，牛市少赚。",
+                       "summary": "3 天一轮，补仓间距 5%，各入场价上方 4% 止盈、下方 8% 止损，检查持仓比例。",
                        "caution": "参数是按 2024-11~2026-10 的数据挑出来的，收益主要来自前一年，后一年基本持平，可能过拟合。"},
     "astra_smart_dca": {"label": "智能补仓", "family": "dca", "regimes": ["up"],
                         "summary": "EMA 显示超跌才买，小反弹分批止盈。适合上升趋势里的回调，无止损。"},

@@ -106,15 +106,24 @@ class RiskTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((self.desk.cfg["stopLoss"]["manual"], self.desk.cfg["trail"]["manual"],
                           self.desk.cfg["dailyLoss"]["manual"]), (10, 8, 3))
 
-    async def test_paper_reset_rebases_every_anchor(self):
+    async def test_unexplained_gap_preserves_every_anchor(self):
         self.desk.set_risk("manual", stop=10, trail=10, daily=3)
         await self._poll(1200)                         # peak 1200
         self.desk._check_paper_reset(1200, 600)        # OctoBot reset the paper account
-        self.assertEqual(self.desk.cfg["baseline"]["equity"], 600)
-        self.assertEqual(self.desk.cfg["peak"]["equity"], 600)
-        self.assertEqual(self.desk.cfg["day"]["equity"], 600)
-        await self._poll(600, 4)
-        self.assertFalse(self.stops)
+        self.assertEqual(self.desk.cfg["baseline"]["equity"], 1000)
+        self.assertEqual(self.desk.cfg["peak"]["equity"], 1200)
+        self.assertEqual(self.desk.cfg["day"]["equity"], 1000)
+        await self._poll(600, 3)
+        self.assertEqual(self.stops, ["trail"])
+
+    async def test_rearm_does_not_erase_daily_limit_or_peak(self):
+        self.desk.set_risk("manual", stop=10, trail=8, daily=4)
+        self.c.oct_equity_live = 970
+        self.desk._arm("manual")
+        self.assertAlmostEqual(self.desk.risk_lines()["daily"], 960)
+        self.assertAlmostEqual(self.desk.risk_lines()["trail"], 920)
+        await self._poll(930, 3)
+        self.assertEqual(self.stops, ["daily"])
 
     async def test_stopped_record_names_the_rule(self):
         self.desk.set_risk("manual", trail=10)
@@ -137,7 +146,8 @@ class RiskTests(unittest.IsolatedAsyncioTestCase):
             await self.desk.execute_stop(rule="trail")
         stopped = self.desk.cfg["stopped"]
         self.assertEqual((stopped["rule"], stopped["ruleLabel"], stopped["pct"]), ("trail", "回撤止损", 10))
-        self.assertTrue(stopped["verified"])
+        self.assertIsNone(stopped["verified"])
+        self.assertTrue(stopped["awaitRestart"])
         self.assertIn("回撤止损", self.c.logs[0][1])
 
 

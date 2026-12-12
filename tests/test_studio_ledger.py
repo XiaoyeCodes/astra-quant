@@ -1,0 +1,144 @@
+"""Cross-process persistence, all-or-nothing validation, and real-time mode boundaries."""
+import json
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"bridge"))
+from test_studio_engine import fixture, single, BTC
+from app.studio.market import Market, SYMBOLS, HOUR, DEFAULT_RULES, atomic, boundary, now_ms
+from app.studio.ledger import Ledger, Conflict, IntegrityError
+from app.studio.service import Service
+from app.studio.research import simulate
+
+
+class LedgerTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root=Path(self.tmp.name)
+        self.market=Market(self.root)
+        self.bars=fixture(400,boundary()//HOUR-400)
+        for k,v in self.bars.items():
+            atomic(self.market.path(k),v)
+        atomic(self.market.folder/"instruments.json",{"ts":now_ms(),"rules":DEFAULT_RULES})
+        self.s=Service(self.root)
+        self.key=self.s.create("replay",single(),key="sample")
+
+    def test_exact_recovery_and_replay(self):
+        key=self.key
+        self.s.advance(key,50,revision=1)
+        after=Service(self.root)
+        after.advance(key,500,revision=2)
+        self.assertEqual(after.advance(key,5),0)
+        d,rows,ev=after.db.snapshot(key)
+        oracle=simulate(single(),self.bars,name=key)
+        self.assertEqual(rows,oracle.rows)
+        self.assertEqual(ev,oracle.events)
+        self.assertEqual(d["state"],oracle.engine.state)
+        self.assertTrue(after.verify(key)["ok"])
+        copy=after.db.backup(self.root/"safe.sqlite")
+        self.assertEqual(Ledger(copy).verify(key),after.verify(key))
+
+    def test_new_run_is_idempotent(self):
+        with self.assertRaises(Conflict):
+            self.s.create("replay",single(),key=self.key)
+        with self.assertRaises(ValueError):
+            self.s.create("live",single())
+        with self.assertRaises(ValueError):
+            self.s.create("replay",{"leverage":100})
+        with self.assertRaises(Conflict):
+            self.s.advance(self.key,12,revision=0)
+
+    def test_concurrent_modify(self):
+        barrier=threading.Barrier(2)
+        result=[]
+        def worker(s):
+            barrier.wait(timeout=4)
+            try:
+                s.advance(self.key,5,revision=1)
+                result.append("ok")
+            except Conflict:
+                result.append("conflict")
+        other=Service(self.root)
+        t=threading.Thread(target=worker,args=(other,))
+        t.start()
+        worker(self.s)
+        t.join(timeout=5)
+        self.assertEqual(sorted(result),["conflict","ok"])
+        self.assertEqual(self.s.verify(self.key)["bars"],5)
+
+    def test_tamper_freezes_startup(self):
+        self.s.advance(self.key,20)
+        with self.s.db.transaction(True) as db:
+            db.execute("UPDATE events SET body='{}' WHERE seq=1")
+        after=Service(self.root)
+        self.assertIn(self.key,after.problems)
+        with self.assertRaises(IntegrityError):
+            after.advance(self.key,20)
+
+    def test_failure_rolls_back_whole_step(self):
+        with self.s.db.transaction(True) as db:
+            db.execute("CREATE TRIGGER fail BEFORE INSERT ON samples BEGIN SELECT RAISE(ABORT,'disk full'); END")
+        import sqlite3
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.s.advance(self.key,20)
+        self.assertEqual(self.s.verify(self.key)["bars"],0)
+        self.assertEqual(self.s.db.read(self.key)["revision"],1)
+
+    def test_freeze_changes_and_recovery(self):
+        self.s.advance(self.key,4)
+        changed=list(self.bars[BTC])
+        changed[15]=changed[15]._replace(v=1)
+        atomic(self.market.path(BTC),changed)
+        with self.assertRaisesRegex(ValueError,"预热行情"):
+            self.s.advance(self.key,10)
+        self.assertEqual(self.s.verify(self.key)["bars"],4)
+
+    def test_paper_gap_not_auto_filled(self):
+        k=self.s.create("paper",single())
+        self.assertEqual(self.s.advance(k),0)
+        past=boundary()//HOUR
+        more=fixture(402,past-400)
+        for sym,rows in more.items():
+            atomic(self.market.path(sym),rows)
+        with patch("app.studio.service.boundary",return_value=(past+2)*HOUR), \
+             patch("app.studio.market.boundary",return_value=(past+2)*HOUR):
+            self.s.tick()
+            self.assertIn(k,self.s.problems)
+            self.assertEqual(self.s.verify(k)["bars"],0)
+            self.assertEqual(self.s.advance(k,recover=True),2)
+            self.assertEqual(self.s.detail(k)["recovered"],2)
+
+    def test_study_and_controls_separate(self):
+        c=single()
+        k=self.s.study(c)
+        report=self.s.db.report(k)
+        self.assertIn("eventsHash",report)
+        self.assertEqual(report["metrics"]["initial"],10000)
+        self.s.control(self.key,"pause")
+        self.s.advance(self.key,25)
+        self.assertEqual(self.s.detail(self.key)["metrics"]["trades"],0)
+        self.s.control(self.key,"resume")
+        self.s.advance(self.key,10)
+        self.s.control(self.key,"halt")
+        self.s.advance(self.key,10)
+        d=self.s.detail(self.key)
+        self.assertEqual(d["state"]["status"],"stopped")
+        self.assertTrue(self.s.verify(self.key)["ok"])
+        self.assertEqual(self.s.db.report(k),report)
+
+    def test_sync_interrupted(self):
+        end=boundary()
+        old={s:self.market.read(s) for s in SYMBOLS}
+        class Fail:
+            def segment(self,s,a,b):
+                raise ValueError("connection interrupted")
+        self.market.feed=Fail()
+        with self.assertRaises(ValueError):
+            self.market.sync(90)
+        for sym in SYMBOLS:
+            self.assertEqual(self.market.read(sym,end),old[sym])

@@ -72,6 +72,8 @@ async def _control(request: Request, action) -> JSONResponse:
     body = await _json_body(request)
     if body.get("confirm") != CONFIRM_WORD:
         return JSONResponse({"ok": False, "error": f"请输入“{CONFIRM_WORD}”以执行该操作"}, status_code=400)
+    if cockpit._mode() != "paper" or not cockpit.link_octobot.get("ok"):
+        return JSONResponse({"ok": False, "error": "仅在已连接模拟盘可用"}, status_code=403)
     try:
         result = await action()
     except OctoBotError as err:

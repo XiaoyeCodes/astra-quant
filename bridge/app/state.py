@@ -574,7 +574,7 @@ class Cockpit:
         use_octo = self.link_octobot["ok"] or self._octo_stale()
         orders = self.oct_orders if use_octo else self.account.get("orders", [])
         trades = self.oct_trades if use_octo else self.account.get("trades", [])
-        positions = list(self.oct_positions if use_octo and self.oct_positions else self.account.get("positions", []))
+        positions = list(self.oct_positions if use_octo else self.account.get("positions", []))
         for p in positions:
             if not p.get("mark"):
                 p["mark"] = self.prices.get(p["symbol"], 0.0)

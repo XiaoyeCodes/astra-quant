@@ -70,8 +70,8 @@ class StrategyAPITests(unittest.IsolatedAsyncioTestCase):
     def test_beginner_recommendation_and_caution_flags(self):
         config = {'config': {'trader': {'enabled': False}, 'trader-simulator': {'enabled': True}}}
         grid, dca = describe('astra_spot_grid', config), describe('astra_spot_dca', config)
-        self.assertTrue(grid['recommended'])
-        self.assertIsNone(grid['caution'])
+        self.assertFalse(grid['recommended'])
+        self.assertIn('回测', grid['caution'])
         self.assertFalse(dca['recommended'])
         self.assertIn('过拟合', dca['caution'])          # in-sample parameters are labelled honestly
 

@@ -1,0 +1,122 @@
+"""Offline, reproducible study plans. No optimisation on the evaluation period."""
+from __future__ import annotations
+
+from copy import deepcopy
+from dataclasses import dataclass
+
+from .engine import Portfolio, ENGINE
+from .market import HOUR, DEFAULT_RULES, digest
+from .metrics import bootstrap, performance, sampled
+from .strategies import checked, warmup
+
+
+@dataclass
+class Result:
+    engine: Portfolio
+    rows: list
+    events: list
+    metrics: dict
+    benchmark: str
+
+
+def buy_hold(price, first, cfg):
+    return price/(first*(1+cfg["slipBps"]/10000)*(1+cfg["feeBps"]/10000))-1
+
+
+def simulate(c, data, rules=None, start=None, end=None, name="study", stepped=False):
+    """Use a fresh account per distinct run. End is exclusive. Keep pre-start history for indicators."""
+    c = checked(c)
+    bm = "BTCUSDT" if "BTCUSDT" in c["symbols"] else c["symbols"][0]
+    sample = data[bm]
+    a = warmup(c)-1 if start is None else start
+    z = len(sample) if end is None else end
+    if a < warmup(c)-1 or not a < z <= len(sample):
+        raise ValueError("共同历史样本不足，请缩短观察期或先同步更多数据")
+    engine = Portfolio(c, rules, name)
+    first = sample[a].o
+    rows, events = [], []
+    for i in range(a,z):
+        if stepped:
+            # Deliberately remove all future data, recreate the engine at irregular checkpoints.
+            if i > a and (i-a)%37 == 0:
+                engine = Portfolio(c, rules, name, deepcopy(engine.state))
+            short = {s:v[i-(warmup(c)-1):i+1] for s,v in data.items()}
+            row, batch = engine.step(short, warmup(c)-1)
+        else:
+            row, batch = engine.step(data,i)
+        row["benchmark"] = c["capital"]*(1+buy_hold(sample[i].c,first,c))
+        rows.append(row)
+        events.extend(batch)
+    perf = performance(c,rows,events,rows[-1]["benchmark"]/c["capital"]-1,engine.state["books"])
+    return Result(engine,rows,events,perf,bm)
+
+
+def report(result, data, start, end):
+    engine, perf = result.engine, result.metrics
+    c = engine.c
+    watch = {s:bars[start-warmup(c)+1:end] for s,bars in data.items()}
+    return dict(version=ENGINE, config=c, rules=engine.rules, metrics=perf, benchmark=result.benchmark,
+                start=result.rows[0]["ts"]-HOUR*c["hours"], end=result.rows[-1]["ts"],
+                historyHash=digest(watch), settingsHash=digest([ENGINE,c,engine.rules]),
+                eventsHash=digest(result.events), curve=sampled(result.rows),
+                terminal=engine.state, monteCarlo=bootstrap(result.rows,c["capital"],c["hours"]))
+
+
+def variants(c):
+    for scale in (.75,1,1.25):
+        case = deepcopy(c)
+        for b in case["books"]:
+            b["window"] = max(12,min(720,round(b["window"]*scale)))
+        yield scale,case
+
+
+def compact(m):
+    return {k:m[k] for k in ("total","maxDD","trades","sells","feeShare","benchmark",
+                               "sharpe","avgExposure","smallSample","activeBars","bars")}
+
+
+def evaluation(c, data, rules=None, start=None, end=None):
+    """Run robustness checks on a common calendar. No evaluation period selects a live setting."""
+    c = checked(c)
+    rules = rules or DEFAULT_RULES
+    variants_ = list(variants(c))
+    a = max(start or 0, max(warmup(x) for _,x in variants_)-1)
+    sample = data[c["symbols"][0]]
+    z = len(sample) if end is None else end
+    n = z-a
+    if n < 120:
+        raise ValueError("压力测试需预热后至少 120 根完整 K 线")
+    width = n//5
+    split = a+width*3
+
+    def trial(config, begin=a, finish=z):
+        return compact(simulate(config,data,rules,begin,finish).metrics)
+
+    # Three rolling training windows of 2/5 each and the following disjoint test folds.
+    folds = []
+    for j in range(3):
+        l,m = a+j*width, a+(j+2)*width
+        r = m+width if j<2 else z
+        scores = [(scale,x,trial(x,l,m)) for scale,x in variants_]
+        scale,best,train = max(scores,key=lambda row:(row[2]["total"]-row[2]["maxDD"],-abs(1-row[0])))
+        folds.append(dict(trainStart=sample[l].t, testStart=sample[m].t, end=sample[r-1].t+HOUR*c["hours"],
+                          scale=scale, train=train, test=trial(best,m,r)))
+    result = simulate(c,data,rules,a,z)
+    stress = dict(c,feeBps=min(c["feeBps"]*2,200),slipBps=min(c["slipBps"]*2,500))
+    # Compare identical events (including rejections), balances and timestamps against truncated history.
+    prefix_end = min(z,a+max(256,min(n,2000)))
+    stepped = simulate(c,data,rules,a,prefix_end,stepped=True)
+    wall = stepped.rows[-1]["ts"]
+    first_events = [x for x in result.events if x["ts"] < wall]
+    truncated = [x for x in stepped.events if x["ts"] < wall]
+    parity = first_events == truncated and result.rows[:prefix_end-a] == stepped.rows
+    if not parity:
+        raise ValueError("逐步回放与批量结果不一致，停止生成结论")
+    return dict(start=sample[a].t, end=sample[z-1].t+HOUR*c["hours"],
+                base=compact(result.metrics), split=sample[split].t,
+                inSample=trial(c,a,split), outOfSample=trial(c,split,z),
+                stress=trial(stress), latency=trial(dict(c,delay=min(c["delay"]+1,5))),
+                liquidity=trial(dict(c,participation=max(.001,c["participation"]/5))),
+                sensitivity=[{"scale":s,**trial(x)} for s,x in variants_],
+                walkForward=folds, prefixBars=prefix_end-a, prefixPassed=parity,
+                bootstrap=bootstrap(result.rows,c["capital"],c["hours"]))
