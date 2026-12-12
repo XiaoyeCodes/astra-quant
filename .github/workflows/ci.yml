@@ -29,7 +29,7 @@ jobs:
           node-version: "20"
 
       - name: Frontend tests
-        run: node --test tests/test_feed.cjs
+        run: node --test tests/test_feed.cjs tests/test_cockpit.cjs
 
       - name: Frontend syntax check
         run: for f in web/js/*.js; do node --check "$f"; done
@@ -55,10 +55,14 @@ jobs:
         run: |
           python -m playwright install --with-deps chromium
           python -B tools/studio_browser.py --channel chromium
+          python -B tools/studio_cockpit_browser.py --channel chromium
       - name: Isolated compose smoke test
         run: |
           docker compose -f docker-compose.studio.yml config --quiet
           docker compose -f docker-compose.studio.yml up --build --wait --wait-timeout 90
           curl -fsS http://127.0.0.1:8090/api/v2/health | python -c "import json,sys; d=json.load(sys.stdin); assert d['ok'] and d['live'] is False"
           curl -fsS http://127.0.0.1:8090/studio | grep -q studio.js
+          for asset in vendor/three.min.js css/cockpit.css js/cockpit.js js/cockpit-model.js js/cockpit-canvas.js; do
+            curl -fsS "http://127.0.0.1:8090/$asset" -o /dev/null
+          done
           docker compose -f docker-compose.studio.yml down
