@@ -13,6 +13,13 @@ import time
 from zipfile import ZipFile
 
 
+def verify_export(doc):
+    checksum=doc.pop("checksum")
+    data=json.dumps(doc,allow_nan=False,sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()
+    if sha256(data).hexdigest()!=checksum:
+        raise AssertionError("export checksum mismatch")
+
+
 def check(archive,screen):
     with tempfile.TemporaryDirectory(prefix="astra 解压验收 ") as temp:
         root=Path(temp)/"ASTRA-Studio"
@@ -106,7 +113,24 @@ def check(archive,screen):
                         page.locator('[data-action="contrast"]').click()
                         page.locator('#comparison:has-text("根对齐")').wait_for()
                         page.locator("#benchmarks").screenshot(path=screen/"portable-comparison.png")
+                        if chart["metrics"]["bars"]>=1440:
+                            page.select_option("#windowLength","30")
+                            page.locator('[data-action="windows"]').click()
+                            page.locator('#windowResults tbody').wait_for(timeout=120000)
+                            page.locator("#windowPanel").screenshot(path=screen/"portable-windows.png")
+                            with page.expect_download() as exported:
+                                page.locator('[data-action="saveWindows"]').click()
+                            doc=json.loads(exported.value.path().read_text(encoding="utf-8"))
+                            verify_export(doc)
+                            assert len(doc["summaries"])==2 and doc["end"]==chart["end"]
                         page.get_by_role("button",name="复制参数",exact=True).click()
+                        with page.expect_download() as saved:
+                            page.locator('[data-action="savePlan"]').click()
+                        plan=saved.value.path()
+                        page.locator('[data-action="reset"]').click()
+                        page.locator("#planFile").set_input_files(plan)
+                        page.locator("#approve").click()
+                        page.locator('input[name="stress"]:checked').wait_for()
                         page.locator('input[name="stress"]').uncheck()
                         page.locator('input[name="name"]').fill("固定区间参数往返验收")
                         page.locator('[data-action="study"]').click()

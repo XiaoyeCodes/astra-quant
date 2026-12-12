@@ -188,7 +188,8 @@ class Runtime:
             err="模拟交易所日志校验失败，请核对备份"
         if quarantine:
             err=f"{len(quarantine)} 个账户快照损坏，已隔离。请核对备份。"
-        return dict(version=ENGINE,planFormat=PLAN_FORMAT,live=False,legacy=self.legacy,auto=self.auto,now=now_ms(),
+        return dict(version=ENGINE,planFormat=PLAN_FORMAT,windowDays=research.WINDOW_DAYS,
+                    live=False,legacy=self.legacy,auto=self.auto,now=now_ms(),
                     quarantine=quarantine,demo=rehearsals,
                     started=self.started,lastSync=self.last_sync,lastPoll=self.last_poll,lastDepth=self.last_depth,error=err,
                     aiEnabled=self.ai,model=settings.llm_model if self.ai else None,
@@ -245,12 +246,16 @@ class Runtime:
                 return {"ok":True,"engine":ENGINE,"mode":"simulation","live":False,"instance":self.instance}
             if p=="status":
                 result=await thread(self.status)
-                result["jobs"]=list(self.jobs.values())[-10:]
+                result["jobs"]=[{k:v for k,v in j.items() if k!="value"} for j in list(self.jobs.values())[-10:]]
                 return result
             if p=="chart":
                 return await thread(self.chart,args.get("symbol"),int(args.get("hours","1")),int(args.get("n","180")))
             if p=="job" and key in self.jobs:
-                return self.jobs[key]
+                job=self.jobs[key]
+                if args.get("view")=="file" and job["kind"]=="windows" and job["state"]=="done":
+                    # Keep numeric spellings intact in downloaded verification evidence.
+                    return dict(job,value=encode(job["value"]))
+                return job
             if p=="account":
                 return await thread(svc.detail,key)
             if p=="verify":
@@ -307,6 +312,8 @@ class Runtime:
                 return self.queue("sync",lambda:thread(self._sync,b.get("days",90)))
             if p=="reproduce":
                 return self.queue("reproduce",lambda:thread(svc.reproduce,key))
+            if p=="windows":
+                return self.queue("windows",lambda:thread(svc.windows,key,b.get("days"),b.get("with")))
             if p=="compare":
                 return self.queue("compare",lambda:thread(svc.compare,key))
             if p=="study":

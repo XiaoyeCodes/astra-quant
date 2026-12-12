@@ -12,7 +12,7 @@ from .execution import reserved
 from .ledger import Ledger, IntegrityError, Conflict, safe_id
 from .market import HOUR, SYMBOLS, Market, DataError, boundary, digest, now_ms
 from .metrics import performance, sampled, before_flat
-from .research import buy_hold, simulate, report, evaluation
+from .research import buy_hold, simulate, report, evaluation, comparable, independent_windows
 from .replay import archive, compare as replay_compare, span_hash
 from .strategies import checked, default_config, new_config, warmup
 
@@ -187,17 +187,33 @@ class Service:
         self.db.add_report(key,name,body,r.rows)
         return key
 
-    def reproduce(self,key):
-        """Repeat a saved experiment using its exact dates, strategy settings and precision snapshot."""
-        saved=self.db.report(key)
+    def _study_input(self,saved,data=None):
         if saved.get("version")!=ENGINE:
             raise ValueError("请使用生成报告时的引擎版本")
         c=checked(saved["config"])
-        data=self._dataset(c)
+        if data is None:
+            data=self._dataset(c)
         a,z=_range(c,data,saved["start"],saved["end"])
         window={s:v[a-warmup(c)+1:z] for s,v in data.items()}
         if digest(window)!=saved["historyHash"]:
             raise DataError("原始行情校验值不同，无法复现此报告")
+        if digest([ENGINE,c,saved["rules"]])!=saved["settingsHash"]:
+            raise IntegrityError("研究参数与历史摘要不一致")
+        return c,data,a,z
+
+    def windows(self,key,days,other=None):
+        docs=[self.db.report(key)]
+        _,data,a,z=self._study_input(docs[0])
+        if other is not None:
+            docs.append(self.db.report(other))
+            comparable(*docs)
+            self._study_input(docs[1],data)
+        return independent_windows(docs,data,a,z,days)
+
+    def reproduce(self,key):
+        """Repeat a saved experiment using its exact dates, strategy settings and precision snapshot."""
+        saved=self.db.report(key)
+        c,data,a,z=self._study_input(saved)
         trial=simulate(c,data,saved["rules"],a,z)
         rebuilt=report(trial,data,a,z)
         if "evaluation" in saved:

@@ -52,6 +52,18 @@ class StudioHTTP(unittest.TestCase):
             time.sleep(.04)
         self.fail("job timeout")
 
+    def test_windows_are_read_only_and_job_export_is_exact(self):
+        key=self.rt.service.study(single())
+        job=self.submit("windows",{"id":key,"days":7})["job"]
+        outcome=self.wait(job)
+        self.assertEqual(outcome["count"],2)
+        self.assertEqual(len(outcome["summaries"]),1)
+        exported=self.c.get(self.url+"job",params={"id":job,"view":"file"}).json()["value"]
+        self.assertEqual(json.loads(exported),outcome)
+        self.assertNotIn("value",self.c.get(self.url+"status").json()["jobs"][-1])
+        self.assertEqual(len(self.rt.service.db.reports()),1)
+        self.assertFalse(self.rt.service.db.runs())
+
     def test_plan_roundtrip_is_inert_and_preserves_order(self):
         status=self.c.get(self.url+"status").json()
         c=status["defaults"]

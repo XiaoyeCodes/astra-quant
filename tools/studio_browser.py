@@ -17,7 +17,7 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(ROOT/"bridge"),str(ROOT/"tests")]
 from app.studio.api import create_app
 from app.studio.strategies import default_config
-from app.studio.market import HOUR, DEFAULT_RULES, SYMBOLS, atomic, boundary, now_ms, Market
+from app.studio.market import HOUR, DEFAULT_RULES, SYMBOLS, atomic, boundary, now_ms, Market, digest
 from test_studio_engine import fixture
 
 
@@ -200,6 +200,28 @@ def check(browser,url,runtime,args):
         assert "策略与预算" in page.locator("#comparison").inner_text()
         assert "持仓止损冷却" in page.locator("#comparison").inner_text()
         capture("comparison")
+        page.select_option("#windowLength","7")
+        click("windows")
+        show('#windowResults:has-text("7 天 × 4 段")')
+        assert page.locator("#windowResults tbody tr").count()==8
+        with page.expect_download() as evidence:
+            click("saveWindows")
+        records=json.loads(evidence.value.path().read_text(encoding="utf8"))
+        fingerprint=records.pop("checksum")
+        assert fingerprint==digest(records) and records["omittedBars"]==48
+        assert len(records["summaries"])==2
+        if args.screens:
+            page.locator("#windowPanel").screenshot(path=str(args.screens/"windows.png"))
+        page.set_viewport_size({"width":390,"height":844})
+        assert page.evaluate("document.documentElement.scrollWidth-innerWidth")<=1
+        page.select_option("#windowOther","")
+        assert page.locator("#windowResults").inner_text()==""
+        click("windows")
+        show('#windowResults:has-text("7 天 × 4 段")')
+        assert page.locator("#windowResults tbody tr").count()==4
+        if args.screens:
+            page.locator("#windowPanel").screenshot(path=str(args.screens/"mobile-windows.png"))
+        page.set_viewport_size({"width":1536,"height":1000})
         click("reuse")
         show("#builder")
         assert page.locator('input[name="cooldown"]').input_value()=="24"

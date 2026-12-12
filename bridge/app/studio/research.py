@@ -4,6 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass
 import json
+import statistics
 
 from .engine import Portfolio, ENGINE
 from .market import HOUR, DEFAULT_RULES, digest, encode
@@ -73,13 +74,17 @@ def comparison_group(c,rules,series_hash):
     return digest([ENGINE,series_hash,rules,{k:c[k] for k in keys}])
 
 
-def contrast(ledger,left,right):
-    if left==right:
+def comparable(a,b):
+    if a["id"]==b["id"]:
         raise ValueError("请选择另一份报告")
-    a,b=ledger.report(left),ledger.report(right)
     if (not a.get("comparisonGroup") or a["comparisonGroup"]!=b.get("comparisonGroup")
             or a["start"]!=b["start"] or a["end"]!=b["end"]):
         raise ValueError("对比要求引擎、正式区间行情、周期、标的顺序、本金、成本、延迟、参与率和交易规则相同")
+
+
+def contrast(ledger,left,right):
+    a,b=ledger.report(left),ledger.report(right)
+    comparable(a,b)
     x,y=ledger.full_curve(a),ledger.full_curve(b)
     if not x or len(x)!=len(y) or any(u["ts"]!=v["ts"] for u,v in zip(x,y)):
         raise ValueError("研究权益序列没有对齐")
@@ -91,6 +96,61 @@ def contrast(ledger,left,right):
                 bothActive=sum(u["gross"]>.01 and v["gross"]>.01 for u,v in zip(x,y)),
                 delta={k:ma[k]-mb[k] for k in ("total","maxDD","fees","slippage","avgExposure","sells","activeBars")},
                 comparisonGroup=a["comparisonGroup"])
+
+
+WINDOW_DAYS=(7,14,30,90,180,365)
+
+
+def independent_windows(reports,data,begin,end,days):
+    """Reset cash, positions and risk on fixed, non-overlapping periods.
+
+    The last window ends at the original report end. No position or parameter
+    selection is carried over. Each study supplies its own frozen start history.
+    """
+    if type(days) is not int or days not in WINDOW_DAYS:
+        raise ValueError("请选择支持的分段天数")
+    if not 1<=len(reports)<=2:
+        raise ValueError("分段核验支持一份或两份报告")
+    if len(reports)==2:
+        comparable(*reports)
+    left=reports[0]
+    step=left["config"]["hours"]*HOUR
+    width=days*24*HOUR//step
+    count=min(10,(end-begin)//width)
+    if count<2:
+        raise ValueError("原研究区间不足两个完整分段，请缩短分段或延长研究")
+    start=end-count*width
+    sample=data[left["benchmark"]]
+    rows=[]
+    for a in range(start,end,width):
+        z=a+width
+        row={"start":sample[a].t,"end":sample[z-1].t+step,"trials":[]}
+        for doc in reports:
+            run=simulate(doc["config"],data,doc["rules"],a,z)
+            metrics=run.metrics
+            selected={k:metrics[k] for k in ("total","maxDD","fees","slippage","avgExposure",
+                    "activeBars","bars","trades","sells","flatAt","afterFlat","smallSample","benchmark")}
+            selected.update(status=run.engine.state["status"],eventsHash=digest(run.events),
+                            historyHash=digest({s:v[a-warmup(doc["config"])+1:z] for s,v in data.items()}))
+            row["trials"].append(selected)
+        rows.append(row)
+    summaries=[]
+    for i,doc in enumerate(reports):
+        trials=[row["trials"][i] for row in rows]
+        results=[t["total"] for t in trials]
+        summaries.append(dict(
+            id=doc["id"],title=doc["title"],config=doc["config"],rules=doc["rules"],
+            settingsHash=doc["settingsHash"],historyHash=doc["historyHash"],
+            wins=sum(x>0 for x in results),losses=sum(x<0 for x in results),
+            zeros=sum(x==0 for x in results),median=statistics.median(results),
+            worst=min(results),best=max(results),worstDD=max(t["maxDD"] for t in trials),
+            stopped=sum(t["status"]=="stopped" for t in trials),
+            smallSamples=sum(t["smallSample"] for t in trials),
+            beatBenchmark=sum(t["total"]>t["benchmark"] for t in trials)))
+    result=dict(format="astra-windows/1",engine=ENGINE,days=days,barsPerWindow=width,count=count,
+                reportStart=left["start"],start=sample[start].t,end=left["end"],omittedBars=start-begin,
+                benchmark=left["benchmark"],summaries=summaries,rows=rows)
+    return dict(result,checksum=digest(result))
 
 
 def report(result, data, start, end):

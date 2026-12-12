@@ -14,7 +14,7 @@
   const colors = {running:'up',paused:'warn',exiting:'down',risk:'down',blocked:'down',freeze:'down',error:'down',reject:'warn',fill:'up',up:'up',down:'down',volatile:'warn'};
   const labels = {BTCUSDT:'Bitcoin',ETHUSDT:'Ethereum',SOLUSDT:'Solana'};
   let state, account, report, draft, busy=false, generation=0, symbol='BTCUSDT', interval=1;
-  let toastTimer, pageKey='', lastRefresh=0;
+  let toastTimer, pageKey='', lastRefresh=0, measured=null;
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const num = (v,d=2) => Number.isFinite(v) ? v.toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d}) : '—';
   const pct = (v,signed=false,d=2) => Number.isFinite(v) ? (signed&&v>0?'+':'')+num(v*100,d)+'%' : '—';
@@ -64,7 +64,7 @@
     for(;;) {
       toast(message+' · '+Math.round((Date.now()-start)/1000)+' 秒',false,true);
       await new Promise(r=>setTimeout(r,650));
-      const j=await api('job?id='+job);
+      const j=await api('job?id='+job+(kind==='windows'?'&view=file':''));
       if(j.state==='done') return j.value;
       if(j.state==='failed') throw new Error(j.error);
     }
@@ -439,13 +439,66 @@
       <p class="subtle">${num(diff.bars,0)} 根对齐，双方同时持仓超过 1% 有 ${num(diff.bothActive,0)} 根。逐周期收益相关系数 ${num(diff.correlation,3)}。</p>
       ${a.metrics.smallSample||b.metrics.smallSample?'<p class="alert">至少一份报告的卖出不足 30 笔。留意持仓差异和停机时间，避免按区间收益直接选策略。</p>':''}`;
   }
+  function periodPanel(d) {
+    const days=(d.end-d.start)/hour/24;
+    const choices=(state.windowDays||[]).filter(n=>n*2<=days);
+    if(!choices.length||!d.comparisonGroup) return '';
+    const preferred=choices.filter(n=>days/n>=6).at(-1)??choices[0];
+    const others=state.reports.filter(r=>r.id!==d.id&&r.scope===d.comparisonGroup);
+    return `<section class="panel" id="windowPanel">
+      ${heading('不同起点的表现',pill('固定参数 · 分段重跑'))}
+      <p class="subtle">从报告终点向前取最多 10 段等长、不重叠的行情。每段重新分配初始资金，独立计算持仓和风控，预热只读此前历史。</p>
+      <div class="form-grid window-form">
+        <label class="field">每段长度<select id="windowLength">${choices.map(n=>option(n,n+' 天 × '+Math.min(10,Math.floor(days/n))+' 段',preferred)).join('')}</select></label>
+        <label class="field">同区间对照<select id="windowOther">
+          ${option('','只看本报告',others[0]?.id||'')}${others.map(r=>option(r.id,r.title+' · '+date(r.created),others[0]?.id)).join('')}
+        </select></label>
+        ${action('windows','分段重跑','wide')}
+      </div><div id="windowResults" aria-live="polite"></div></section>`;
+  }
+  async function runWindows() {
+    const current=report, partner=$('#windowOther').value, days=Number($('#windowLength').value);
+    const label=i=>i?'B':'A';
+    const raw=await task('windows',{id:current.id,days,with:partner||null},'按原报告参数重跑分段');
+    const p=JSON.parse(raw);
+    if(report!==current || $('#windowOther')?.value!==partner || Number($('#windowLength')?.value)!==days) return;
+    const scale=Math.max(.0001,...p.rows.flatMap(r=>r.trials.map(t=>Math.abs(t.total))));
+    const band=v=>{
+      const length=49*Math.abs(v)/scale;
+      return `<span class="win-band" aria-hidden="true"><i style="width:${length}%;left:${v<0?50-length:50}%;background:var(--${v<0?'red':'mint'})"></i></span>`;
+    };
+    const pair=p.summaries.length===2;
+    const rows=p.rows.flatMap(r=>r.trials.map((t,i)=>`<tr>
+      <td class="mono">${i?'':date(r.start,10)}</td>
+      ${pair?'<td class="mono">'+label(i)+'</td>':''}
+      <td class="win-bars">${band(t.total)}</td>${gain(t.total)}${ncell(pct(t.maxDD))}
+      ${gain(t.benchmark)}${ncell(pct(t.avgExposure))}${ncell(num(t.sells,0))}
+      <td class="${t.status==='stopped'?'warn':''}">${t.flatAt?date(t.flatAt):esc(statuses[t.status]||t.status)}</td>
+    </tr>`));
+    $('#windowResults').innerHTML=`<div class="between heading"><p class="subtle">${date(p.start)} — ${date(p.end)} UTC　·　${p.days} 天 × ${p.count} 段</p>
+      ${action('saveWindows','下载分段 JSON','quiet compact')}</div>
+      ${p.summaries.map((s,i)=>`<div class="note"><strong>${label(i)}　${esc(s.title)}</strong><br>
+        盈利 ${s.wins} 段，亏损 ${s.losses} 段，持平 ${s.zeros} 段。收益中位数 ${pct(s.median,true)}，最差 ${pct(s.worst,true)}，最好 ${pct(s.best,true)}。<br>
+        期末已停机 ${s.stopped} 段，卖出不足 30 笔 ${s.smallSamples} 段。收益高于 ${sym(p.benchmark)} 持有 ${s.beatBenchmark} 段。</div>`).join('')}
+      ${table(['起点 UTC',...(pair?['组']:[]),'收益分布','>净收益','>回撤','>'+sym(p.benchmark)+' 持有','>平均持仓','>卖出','清空时间 UTC / 期末状态'],rows)}
+      <p class="sub">${p.omittedBars?'原报告前 '+num(p.omittedBars,0)+' 根未纳入本次分段。':''}各段重新起算，不能直接复利拼接。相邻市场可能相关。更换起点属于历史敏感性检查，不能代替未见行情上的验证。</p>`;
+    measured={value:p,raw};
+    toast('');
+  }
+  function saveJson(value,name,raw) {
+    const a=document.createElement('a');
+    a.download='astra-'+name+'-'+value.checksum.slice(0,12)+'.json';
+    a.href=URL.createObjectURL(new Blob([raw??JSON.stringify(value,null,2)],{type:'application/json'}));
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(()=>URL.revokeObjectURL(a.href),5000);
+  }
   async function reportView(id,gen) {
     const d=await api('report?id='+id);
     if(gen!==generation) return;
     report=d;
     page.innerHTML=hero('02　/　STUDY REPORT',d.title,date(d.start)+' → '+date(d.end)+' UTC　·　期末按收盘估值',
       `<a href="#lab" class="btn">研究设置</a>${action('reproduce','核对复现')}${action('reuse','复制参数','primary')}`)+
-      `<div class="layout"><div class="stack"><div id="repro" class="note" hidden></div>${overview(d)}${references(d)}${allocation(d)}${robustness(d)}${manifest(d)}${journal(d)}</div>
+      `<div class="layout"><div class="stack"><div id="repro" class="note" hidden></div>${overview(d)}${references(d)}${periodPanel(d)}${allocation(d)}${robustness(d)}${manifest(d)}${journal(d)}</div>
         <aside class="stack">${archives(id)}<div class="note">回测包含模拟成本，交易所精度采用单次快照。极端行情、排队和实际网络延迟可能改变结果。</div></aside></div>`;
     plots.display(d.curve,true,d.config.capital);
   }
@@ -665,7 +718,7 @@
     }
     const diff=pageKey!==nextKey;
     pageKey=nextKey;
-    plots.clear(); account=null; report=null;
+    plots.clear(); account=null; report=null; measured=null;
     if(diff) { page.innerHTML=empty('正在读取…',''); window.scrollTo(0,0); }
     if(name==='market') await marketView(gen);
     else if(name==='lab') lab(id);
@@ -733,11 +786,7 @@
       const {config,name,stress,start,end}=structuredClone(draft);
       if(key==='savePlan') {
         const plan=await api('save-plan',{config,name,start,end,stress});
-        const a=document.createElement('a');
-        a.download='astra-plan-'+plan.checksum.slice(0,12)+'.json';
-        a.href=URL.createObjectURL(new Blob([JSON.stringify(plan,null,2)],{type:'application/json'}));
-        document.body.append(a); a.click(); a.remove();
-        setTimeout(()=>URL.revokeObjectURL(a.href),5000);
+        saveJson(plan,'plan');
         toast('已生成研究方案文件');
         return;
       }
@@ -772,6 +821,8 @@
       return;
     }
     if(key==='contrast') { await contrast(); return; }
+    if(key==='windows') { await runWindows(); return; }
+    if(key==='saveWindows'&&measured) { saveJson(measured.value,'windows',measured.raw); return; }
     if(key==='reproduce') {
       const id=report.id;
       const proof=await task('reproduce',{id},'使用原始参数、行情与精度复跑');
@@ -817,6 +868,9 @@
   }
   document.addEventListener('change',ev=>{
     if(ev.target.id==='against') $('#comparison').textContent='';
+    if(['windowLength','windowOther'].includes(ev.target.id)) {
+      $('#windowResults').textContent=''; measured=null;
+    }
   });
   document.addEventListener('click',async ev=>{
     const button=ev.target.closest('button[data-action]');

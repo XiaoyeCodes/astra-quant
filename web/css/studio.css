@@ -156,6 +156,14 @@ tbody td:last-child,th:last-child{padding-right:4px}
 .log th{position:sticky;top:0;z-index:1}
 .form-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:15px 16px}
 .form-grid.two{grid-template-columns:repeat(2,minmax(0,1fr))}
+.window-form{margin-top:16px;align-items:end;grid-template-columns:minmax(130px,1fr) minmax(0,2.25fr) minmax(110px,1fr)}
+.window-form select{width:100%;max-width:100%;text-overflow:ellipsis}
+#windowResults:not(:empty){margin-top:22px}
+#windowResults .note{margin-bottom:10px}
+.win-band{display:block;position:relative;width:88px;height:12px;border-radius:2px;background:#182534;overflow:hidden}
+.win-band:before{content:"";position:absolute;top:0;bottom:0;left:50%;width:1px;background:#738497}
+.win-band i{position:absolute;top:2px;bottom:2px;border-radius:1px}
+@media(max-width:760px){#windowPanel .window-form{grid-template-columns:minmax(0,1fr)}}
 .field{color:var(--secondary);font-size:12px;display:flex;flex-direction:column;gap:6px;min-width:0}
 input,select{font-family:var(--mono),"Microsoft YaHei",sans-serif;background:#0a141f;border:1px solid #334556;min-width:0;width:100%;height:39px;border-radius:5px;font-size:13px;color:var(--ink);padding:6px 10px}
 input[type=checkbox]{accent-color:var(--mint);width:16px;height:16px;flex-shrink:0;margin:0}

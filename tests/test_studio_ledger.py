@@ -124,6 +124,66 @@ class LedgerTests(unittest.TestCase):
         with self.assertRaises(IntegrityError):
             self.s.reproduce(key)
 
+    def test_independent_windows_are_equal_calendar_resets(self):
+        start,end=self.bars[BTC][50].t,self.bars[BTC][397].t
+        a=self.s.study(single(),begin=start,end=end)
+        bconf=single()
+        bconf["books"][0]["window"]=32
+        b=self.s.study(bconf,begin=start,end=end)
+        actual=self.s.windows(a,7,b)
+        self.assertEqual(self.s.windows(a,7,b),actual)
+        self.assertEqual(actual["omittedBars"],11)
+        self.assertEqual(actual["count"],2)
+        self.assertEqual(actual["start"],end-336*HOUR)
+        self.assertEqual(actual["end"],end)
+        self.assertEqual(actual["rows"][0]["end"],actual["rows"][1]["start"])
+        self.assertEqual(len(self.s.db.reports()),2)
+        for row in actual["rows"]:
+            for i,c in enumerate((single(),bconf)):
+                offset=(row["start"]-self.bars[BTC][0].t)//HOUR
+                trial=simulate(c,self.bars,DEFAULT_RULES,offset,offset+168)
+                item=row["trials"][i]
+                self.assertEqual(item["total"],trial.metrics["total"])
+                self.assertEqual(item["eventsHash"],digest(trial.events))
+                self.assertEqual(item["bars"],168)
+        for s in actual["summaries"]:
+            self.assertEqual(s["wins"]+s["losses"]+s["zeros"],2)
+        checksum=actual.pop("checksum")
+        self.assertEqual(checksum,digest(actual))
+
+    def test_windows_reject_different_costs_or_modified_warmup(self):
+        base=single()
+        start=self.bars[BTC][50].t
+        a=self.s.study(base,begin=start)
+        b=self.s.study(dict(base,slipBps=8),begin=start)
+        for other in (b,a):
+            with self.assertRaises(ValueError):
+                self.s.windows(a,7,other)
+        for days in (False,7.,0,9,180):
+            with self.assertRaises(ValueError):
+                self.s.windows(a,days)
+        base["books"][0]["window"]=48
+        c=self.s.study(base,begin=start)
+        changed=list(self.bars[BTC])
+        changed[5]=changed[5]._replace(v=333.)
+        atomic(self.market.path(BTC),changed)
+        self.assertEqual(self.s.windows(a,7)["count"],2)
+        with self.assertRaisesRegex(ValueError,"原始行情"):
+            self.s.windows(a,7,c)
+
+    def test_windows_respect_4h_alignment_and_limit(self):
+        m=Market(self.root)
+        end=(boundary()//(4*HOUR))*(4*HOUR)
+        for sym,bars in fixture(2400,end//HOUR-2400).items():
+            atomic(m.path(sym),bars)
+        a=self.s.study(dict(single(),hours=4))
+        out=self.s.windows(a,7)
+        self.assertEqual(out["count"],10)
+        self.assertEqual(out["end"],end)
+        self.assertEqual(out["barsPerWindow"],42)
+        self.assertGreater(out["omittedBars"],0)
+        self.assertEqual(out["rows"][-1]["trials"][0]["bars"],42)
+
     def test_browser_and_cli_share_report_fingerprints(self):
         a=self.s.db.report(self.s.study({}))
         b=self.s.db.report(self.s.study({"capital":10000,"slipBps":5.0,"cooldown":0}))
