@@ -166,6 +166,8 @@ def command(args):
     elif args.command=="study":
         raw=json.loads(args.config.read_text(encoding="utf-8-sig")) if args.config else {}
         plan=read_plan(raw) if isinstance(raw,dict) and "format" in raw else {}
+        if plan and raw["engine"]!=ENGINE:
+            print("已校验旧版研究设置。新报告采用 "+ENGINE+"，价格取整可能不同。",file=sys.stderr)
         c=checked(plan["config"] if plan else raw)
         if args.days is not None and args.days<0:
             raise ValueError("研究时长不能为负数")

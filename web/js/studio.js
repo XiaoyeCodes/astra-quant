@@ -404,7 +404,7 @@
       let raw;
       try { raw=JSON.parse(await file.text()); }
       catch { throw new Error('文件不是有效的 JSON 研究方案'); }
-      if(raw?.format!==state.planFormat || raw?.engine!==state.version) throw new Error('请选择本版本导出的研究方案');
+      if(raw?.format!==state.planFormat || !(state.planEngines||[state.version]).includes(raw?.engine)) throw new Error('请选择支持的引擎版本导出的研究方案');
       const plan=await api('read-plan',raw);
       if(current!==$('#builder')) return;
       const c=plan.config;
@@ -412,6 +412,7 @@
       const range=(plan.start?date(plan.start):'自动预热')+' — '+(plan.end?date(plan.end):'最新收盘');
       if(!await confirmAction('替换此页的研究设置？',
         (plan.name||'未命名')+'　'+num(c.capital)+' USDT，'+c.hours+' 小时线。'+summary+'。'+range+' UTC。'+
+        (raw.engine!==state.version?'旧版参数将采用新版价格取整，结果可能变化。':'')+
         '仅载入草稿，不会启动回测或账户。')) return;
       if(current!==$('#builder')) return;
       draft=plan;
@@ -513,6 +514,10 @@
         ${table(['月份','>期初权益','>期末权益','>组合收益','>基准收益','>持仓 / 总根数'],m.monthly.slice().reverse().map(x=>`<tr><td>${esc(x.month)}</td>
           ${ncell(num(x.open))}${ncell(num(x.close))}${gain(x.total)}${gain(x.benchmark)}${ncell(x.active+' / '+x.bars)}</tr>`),'log')}</details>`:''}
     </section>`;
+  }
+  function versionNote(d) {
+    if(d.version===state.version) return '';
+    return `<div class="note">本记录仍按 ${esc(d.version)} 计算。复制参数创建的新研究或账户采用 ${esc(state.version)}，按十进制滑点取整，个别价格可能变化。跨版本报告不能直接配对。</div>`;
   }
   function manifest(d) {
     const c=d.config;
@@ -638,7 +643,7 @@
     report=d;
     page.innerHTML=hero('02　/　STUDY REPORT',d.title,date(d.start)+' → '+date(d.end)+' UTC　·　期末按收盘估值',
       `<a href="#lab" class="btn">研究设置</a>${action('reproduce','核对复现')}${action('reuse','复制参数','primary')}`)+
-      `<div class="layout"><div class="stack"><div id="repro" class="note" hidden></div>${overview(d)}${intrabarPanel(d)}${references(d)}${periodPanel(d)}${allocation(d)}${robustness(d)}${manifest(d)}${journal(d)}</div>
+      `<div class="layout"><div class="stack">${versionNote(d)}<div id="repro" class="note" hidden></div>${overview(d)}${intrabarPanel(d)}${references(d)}${periodPanel(d)}${allocation(d)}${robustness(d)}${manifest(d)}${journal(d)}</div>
         <aside class="stack">${archives(id)}<div class="note">回测包含模拟成本，交易所精度采用单次快照。极端行情、排队和实际网络延迟可能改变结果。</div></aside></div>`;
     plots.display(d.curve,true,d.config.capital);
   }
@@ -804,7 +809,7 @@
     }
     const title=risk?hero('04　/　RISK & AUDIT','风险与日志','核对保护线、账户事件和本地备份。暂停或重启不会重置风险起点。',action('refresh','刷新')):
       hero('03　/　SIMULATION','模拟账户','历史回放与前向模拟各自保存进度，账户之间不共享资金。',action('refresh','刷新')+'<a class="btn primary" href="#lab">＋　新建账户</a>');
-    const content=d?controls(d,selected,risk)+(risk?observationRecord(d)+riskPanel(d):overview(d)+allocation(d))+books(d)+publicBook(d)+journal(d)+manifest(d):
+    const content=d?versionNote(d)+controls(d,selected,risk)+(risk?observationRecord(d)+riskPanel(d):overview(d)+allocation(d))+books(d)+publicBook(d)+journal(d)+manifest(d):
       empty(error?'无法打开该账户':'创建第一份模拟账户',error||'到策略研究页选择交易对与策略，再选择历史回放或前向模拟。','<a class="btn" href="#lab">前往研究页 →</a>','panel');
     page.innerHTML=title+`<div class="layout rail"><aside class="stack">${accounts(selected?.id,risk)}
       <div class="note">${risk?'风险按每根开盘与收盘检查，K 线内部的价格路径不可见。停止后请核实持仓与未完成委托。':'历史回放由你手动推进。前向模拟需保持本地服务运行。断线跨过多个收盘时，须人工确认补算。'}</div></aside>

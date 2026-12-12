@@ -9,21 +9,23 @@ from .market import DEFAULT_RULES, HOUR
 from .strategies import checked, targets, warmup
 
 ZONE = timezone(timedelta(hours=8))
-ENGINE = "spot-close-v2.0"
+LEGACY_ENGINE = "spot-close-v2.0"
+ENGINE = "spot-close-v2.0.1"
+SUPPORTED_ENGINES = (ENGINE, LEGACY_ENGINE)
 
 
 def day(ts):
     return datetime.fromtimestamp(ts / 1000, ZONE).date().isoformat()
 
 
-def initial(c, run_id):
+def initial(c, run_id, *, version=ENGINE):
     books = {}
     for spec in c["books"]:
         q = money(c["capital"] * spec["weight"]/100)
         books[spec["id"]] = dict(initial=q, cash=q, peak=q, positions={}, target=None,
                                  status="running", realized=0., fees=0., turnover=0., streak=0, fills=0,
                                  reason="等待已收盘数据", stops={})
-    return dict(version=ENGINE, id=run_id, seq=0, counter=0, day=None, dayStart=c["capital"],
+    return dict(version=version, id=run_id, seq=0, counter=0, day=None, dayStart=c["capital"],
                 reserve=money(c["capital"]-sum(b["cash"] for b in books.values())), peak=c["capital"],
                 last=None, prices={}, pending=[], books=books, status="running", reason="", bars=0)
 
@@ -35,10 +37,13 @@ def risk_lines(c, st):
 
 
 class Portfolio(SpotBroker):
-    def __init__(self, config, rules=None, run_id="study", state=None):
+    def __init__(self, config, rules=None, run_id="study", state=None, *, version=ENGINE):
         c = checked(config)
-        super().__init__(state if state is not None else initial(c, run_id), c, rules or DEFAULT_RULES)
-        if self.state["version"] != ENGINE or self.state["id"] != run_id:
+        if version not in SUPPORTED_ENGINES:
+            raise ValueError("不支持此撮合引擎版本")
+        super().__init__(state if state is not None else initial(c, run_id, version=version),
+                         c, rules or DEFAULT_RULES, legacy_prices=version==LEGACY_ENGINE)
+        if self.state["version"] != version or self.state["id"] != run_id:
             raise ValueError("快照版本或账户不匹配")
         # JSON sorts object keys. Processing priority is the declared portfolio order,
         # including after a restart between two bars, never database key order.

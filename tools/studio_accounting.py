@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter,defaultdict
-from decimal import Decimal
+from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 from pathlib import Path
 from random import Random
 import sys
@@ -70,6 +70,10 @@ def evaluate(i,gen,datasets,tape,rules,total,cases):
             assert e['qty']>=rules[s].get('minQty',0) and e['cost']>=rules[s]['min']-1e-7,'lot'
             assert abs(float(decimal(e['qty'])*decimal(e['price']))-e['cost'])<2e-7,'value'
             assert abs(float(decimal(e['qty'])*decimal(e['price'])*decimal(c['feeBps'])/10000)-e['fee'])<2e-7,'fee'
+            rate=1+direction*decimal(c['slipBps'])/10000
+            expected=(decimal(series[s][j].o)*rate).quantize(Decimal(1).scaleb(-rules[s]['price']),
+                rounding=ROUND_CEILING if direction>0 else ROUND_FLOOR)
+            assert decimal(e['price'])==expected,'price tick'
             assert local[s]<=series[s][j-1].v*c['participation']/100+1e-7,'liquidity'
             if direction>0:
                 inv={symbol:float(qty[symbol])*series[symbol][j].o for symbol in syms}

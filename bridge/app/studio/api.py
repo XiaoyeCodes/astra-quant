@@ -25,7 +25,7 @@ from .. import llm
 from ..config import settings
 from ..security import LocalOnlyGuard
 from . import advisory, backup, demo, research, depth, matrix
-from .engine import ENGINE
+from .engine import ENGINE, SUPPORTED_ENGINES
 from .instance import Lease, InUse
 from .ledger import Conflict, IntegrityError
 from .market import DataError, HOUR, Market, PublicFeed, SYMBOLS, DEFAULT_RULES, encode, now_ms
@@ -198,7 +198,7 @@ class Runtime:
             err="模拟交易所日志校验失败，请核对备份"
         if quarantine:
             err=f"{len(quarantine)} 个账户快照损坏，已隔离。请核对备份。"
-        return dict(version=ENGINE,planFormat=PLAN_FORMAT,windowDays=research.WINDOW_DAYS,
+        return dict(version=ENGINE,planEngines=SUPPORTED_ENGINES,planFormat=PLAN_FORMAT,windowDays=research.WINDOW_DAYS,
                     live=False,legacy=self.legacy,auto=self.auto,now=now_ms(),
                     quarantine=quarantine,demo=rehearsals,
                     started=self.started,lastSync=self.last_sync,lastPoll=self.last_poll,lastDepth=self.last_depth,error=err,

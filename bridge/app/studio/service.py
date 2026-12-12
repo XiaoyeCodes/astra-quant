@@ -6,7 +6,7 @@ from pathlib import Path
 import secrets
 import threading
 
-from .engine import Portfolio, ENGINE, risk_lines
+from .engine import Portfolio, ENGINE, SUPPORTED_ENGINES, risk_lines
 from . import depth, intrabar
 from .execution import reserved
 from .ledger import Ledger, IntegrityError, Conflict, safe_id
@@ -30,8 +30,10 @@ def title(raw, fallback):
     return raw.strip() or fallback
 
 
-def study_plan(raw):
+def study_plan(raw,*,version=ENGINE):
     """Portable research inputs only. No account identifiers or execution requests."""
+    if version not in SUPPORTED_ENGINES:
+        raise ValueError("不支持此方案的引擎版本")
     if not isinstance(raw,dict) or set(raw)!={"config","name","start","end","stress"}:
         raise ValueError("方案应仅包含名称、完整参数、研究区间和验证选项")
     if type(raw["stress"]) is not bool:
@@ -48,17 +50,17 @@ def study_plan(raw):
         raise ValueError("终点必须晚于起点")
     plan=dict(raw,config=c,name=title(raw["name"],""))
     try:
-        fingerprint=digest([PLAN_FORMAT,ENGINE,plan])
+        fingerprint=digest([PLAN_FORMAT,version,plan])
     except UnicodeError as exc:
         raise ValueError("方案名称字符无效") from exc
-    return dict(format=PLAN_FORMAT,engine=ENGINE,plan=plan,checksum=fingerprint)
+    return dict(format=PLAN_FORMAT,engine=version,plan=plan,checksum=fingerprint)
 
 
 def read_plan(raw):
     if (not isinstance(raw,dict) or set(raw)!={"format","engine","plan","checksum"}
-            or raw["format"]!=PLAN_FORMAT or raw["engine"]!=ENGINE):
-        raise ValueError("请使用本版本导出的 ASTRA 研究方案 JSON")
-    expected=study_plan(raw["plan"])
+            or raw["format"]!=PLAN_FORMAT or raw["engine"] not in SUPPORTED_ENGINES):
+        raise ValueError("请使用支持的 ASTRA 研究方案 JSON")
+    expected=study_plan(raw["plan"],version=raw["engine"])
     if raw["checksum"]!=expected["checksum"]:
         raise ValueError("方案校验不一致，请使用原文件")
     return expected["plan"]
@@ -191,7 +193,7 @@ class Service:
         return key
 
     def _study_input(self,saved,data=None):
-        if saved.get("version")!=ENGINE:
+        if saved.get("version") not in SUPPORTED_ENGINES:
             raise ValueError("请使用生成报告时的引擎版本")
         c=checked(saved["config"])
         if data is None:
@@ -200,7 +202,7 @@ class Service:
         window={s:v[a-warmup(c)+1:z] for s,v in data.items()}
         if digest(window)!=saved["historyHash"]:
             raise DataError("原始行情校验值不同，无法复现此报告")
-        if digest([ENGINE,c,saved["rules"]])!=saved["settingsHash"]:
+        if digest([saved["version"],c,saved["rules"]])!=saved["settingsHash"]:
             raise IntegrityError("研究参数与历史摘要不一致")
         return c,data,a,z
 
@@ -232,7 +234,7 @@ class Service:
         result=intrabar.examine(c,series,rows)
         if result["strategy"]["drawdown"]!=saved["metrics"]["maxDD"]:
             raise IntegrityError("未能还原原报告的收盘回撤")
-        result.update(format="astra-intrabar/1",engine=ENGINE,id=key,sealed=sealed,
+        result.update(format="astra-intrabar/1",engine=saved["version"],id=key,sealed=sealed,
                       samplesHash=saved["samplesHash"],settingsHash=saved["settingsHash"])
         return dict(result,checksum=digest(result))
 
@@ -242,13 +244,13 @@ class Service:
         c,data,a,z=self._study_input(saved)
         if "hourlyHash" in saved:
             self._hourly(saved)
-        trial=simulate(c,data,saved["rules"],a,z,checkpoint=self.checkpoint)
+        trial=simulate(c,data,saved["rules"],a,z,checkpoint=self.checkpoint,version=saved["version"])
         rebuilt=report(trial,data,a,z)
         if "evaluation" in saved:
             if not isinstance(saved["evaluation"],dict):
                 raise IntegrityError("稳健性验证记录损坏")
             rebuilt["evaluation"]=evaluation(c,data,saved["rules"],a,z,saved=saved["evaluation"],
-                                             checkpoint=self.checkpoint)
+                                             checkpoint=self.checkpoint,version=saved["version"])
         # Older charts did not sample the benchmark or store exact drawdowns.
         # Check every original plot point against the rerun as well as all full samples.
         if "plotVersion" not in saved and "samplesHash" in saved:
@@ -368,7 +370,7 @@ class Service:
                 stop=min(index+count,last)
             if stop<=index:
                 return 0
-            engine=Portfolio(c,d["rules"],key,d["state"])
+            engine=Portfolio(c,d["rules"],key,d["state"],version=d["version"])
             rows,events=[],[]
             for i in range(index,stop):
                 row,batch=engine.step(data,i)
@@ -411,7 +413,7 @@ class Service:
                     raise ValueError("只有留有持仓的前向模拟账户才能带仓封存")
                 if action=="archive" and d["mode"]=="paper" and unclosed:
                     raise ValueError("请先停止并核实全部持仓")
-                engine=Portfolio(d["config"],d["rules"],key,d["state"])
+                engine=Portfolio(d["config"],d["rules"],key,d["state"],version=d["version"])
                 if unclosed:
                     d["unclosed"]=True
                 d["archived"]=True
@@ -420,7 +422,7 @@ class Service:
                 step=d["config"]["hours"]*HOUR
                 if d["mode"]=="paper" and d["state"]["last"]!=boundary()//step*step:
                     raise ValueError("请先同步并处理此前的收盘，不能把当前操作应用到历史周期。也可封存账户")
-                engine=Portfolio(d["config"],d["rules"],key,d["state"])
+                engine=Portfolio(d["config"],d["rules"],key,d["state"],version=d["version"])
                 batch=engine.control(action,book,at=at)
             if action!="review" and "commands" in d:
                 d["commands"].append(dict(after=d["state"]["bars"],at=at,book=book,name=action))

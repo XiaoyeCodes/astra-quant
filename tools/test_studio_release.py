@@ -62,6 +62,8 @@ def check(archive,screen):
                 message=process.stdout.read().decode("utf-8","replace") if process.poll() is not None else ""
                 raise RuntimeError("portable server failed "+message)
             session=json.loads(owner.read_text(encoding="utf-8"))
+            if "engine" in manifest:
+                assert session["engine"]==manifest["engine"]
             port=session["port"]
             def api(path,body=None):
                 httpc=http.client.HTTPConnection("127.0.0.1",port,timeout=35)

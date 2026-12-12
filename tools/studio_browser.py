@@ -16,7 +16,8 @@ from playwright.sync_api import sync_playwright
 ROOT=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(ROOT/"bridge"),str(ROOT/"tests")]
 from app.studio.api import create_app
-from app.studio.strategies import default_config
+from app.studio.engine import ENGINE, LEGACY_ENGINE
+from app.studio.strategies import default_config, new_config
 from app.studio.market import HOUR, DEFAULT_RULES, SYMBOLS, atomic, boundary, now_ms, Market, digest
 from test_studio_engine import fixture
 
@@ -149,6 +150,7 @@ def check(browser,url,runtime,args):
         assert saved.value.suggested_filename.startswith("astra-plan-")
         original=json.loads(plan.read_text(encoding="utf8"))
         assert original["plan"]["config"]==default_config()
+        assert original["engine"]==ENGINE
         click("reset")
         show("#builder")
         assert not page.locator('input[name="stress"]').is_checked()
@@ -159,6 +161,19 @@ def check(browser,url,runtime,args):
         page.locator("#approve").click()
         page.locator('input[name="stress"]:checked').wait_for()
         assert page.locator('input[name="name"]').input_value()=="组合 A <b>示例</b>"
+        assert runtime.service.db.runs()==[] and runtime.service.db.reports()==[]
+        # JavaScript drops .0 when downloading JSON. The server hashed canonical numbers.
+        earlier=dict(original,engine=LEGACY_ENGINE)
+        legacy_plan=dict(earlier["plan"],config=new_config(earlier["plan"]["config"]))
+        earlier["checksum"]=digest([earlier["format"],LEGACY_ENGINE,legacy_plan])
+        page.locator("body:not([data-busy])").wait_for(state="attached")
+        page.locator("#planFile").set_input_files(dict(name="legacy.json",mimeType="application/json",
+                                                   buffer=json.dumps(earlier).encode()))
+        show("#confirm[open]")
+        assert "新版价格取整" in page.locator("#confirm").inner_text()
+        page.locator("#approve").click()
+        page.locator('#confirm[open]').wait_for(state='hidden')
+        page.locator("body:not([data-busy])").wait_for(state="attached")
         assert runtime.service.db.runs()==[] and runtime.service.db.reports()==[]
         edited=json.loads(plan.read_text(encoding="utf8"))
         edited["plan"]["config"]["gross"]=99

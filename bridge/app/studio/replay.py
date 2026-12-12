@@ -1,7 +1,7 @@
 """Replay a frozen account from scratch using only recorded user controls and visible bar prefixes."""
 from __future__ import annotations
 
-from .engine import ENGINE, Portfolio
+from .engine import SUPPORTED_ENGINES, Portfolio
 from .ledger import IntegrityError
 from .market import HOUR, digest, DataError
 from .research import buy_hold
@@ -24,7 +24,7 @@ def archive(engine,at):
 
 
 def compare(doc,recorded,events,evidence,data):
-    if doc["version"]!=ENGINE or "commands" not in doc:
+    if doc["version"] not in SUPPORTED_ENGINES or "commands" not in doc:
         raise ValueError("此账户未记录可复跑的操作时间线，请用原版本核验账本")
     c=doc["config"]
     period=c["hours"]*HOUR
@@ -42,7 +42,7 @@ def compare(doc,recorded,events,evidence,data):
     base=series[start-1].c if paper else series[start].o
     if base!=doc["base"]:
         raise IntegrityError("账户基准起价有变化")
-    p=Portfolio(c,doc["rules"],doc["id"])
+    p=Portfolio(c,doc["rules"],doc["id"],version=doc["version"])
     p.state["last"]=doc["start"]
     p.state["prices"]={s:v[start-1].c for s,v in data.items()}
     offset=0
@@ -81,7 +81,7 @@ def compare(doc,recorded,events,evidence,data):
     if (offset!=len(events) or cmd!=len(doc["commands"]) or p.state!=doc["state"]
             or archived!=doc.get("archived",False) or span_hash(data,stop-n,stop)!=doc["tail"]):
         raise IntegrityError("账户末态、操作记录、行情尾部或委托数量不符")
-    return dict(id=doc["id"],passed=True,version=ENGINE,revision=doc["revision"],
+    return dict(id=doc["id"],passed=True,version=doc["version"],revision=doc["revision"],
                 controls=cmd,events=offset,fills=evidence["fills"],bars=len(recorded),
                 recovered=doc.get("recovered",0),checksum=evidence["checksum"],
                 stateHash=digest(p.state),eventsHash=digest(events),samplesHash=digest(recorded))

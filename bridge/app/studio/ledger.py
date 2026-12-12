@@ -9,6 +9,7 @@ import re
 import sqlite3
 import zlib
 
+from .engine import SUPPORTED_ENGINES
 from .execution import proof, money
 from .market import HOUR, encode, digest, now_ms
 
@@ -212,6 +213,9 @@ class Ledger:
                 raise ValueError
         except (ValueError,TypeError,RecursionError):
             raise IntegrityError("快照无法解析，拒绝继续执行") from None
+        if (doc.get("version") not in SUPPORTED_ENGINES or not isinstance(doc["state"],dict)
+                or doc["state"].get("version")!=doc["version"]):
+            raise IntegrityError("快照的撮合版本不可用或不一致")
         if (doc["id"]!=key or digest(doc)!=row["checksum"] or row["revision"]!=doc["revision"]
                 or doc["mode"]!=row["mode"] or doc.get("changed")!=row["changed"]):
             raise IntegrityError("快照校验失败，拒绝继续执行")
@@ -238,6 +242,9 @@ class Ledger:
 
     def commit(self, doc, rows, events, action):
         key = safe_id(doc["id"])
+        if (doc.get("version") not in SUPPORTED_ENGINES or not isinstance(doc.get("state"),dict)
+                or doc["state"].get("version")!=doc["version"]):
+            raise IntegrityError("账户的撮合版本不可用或不一致")
         proof(doc["state"])
         revision = doc.get("revision",0)
         ts = now_ms()

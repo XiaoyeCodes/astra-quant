@@ -11,7 +11,7 @@ import sys
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"bridge"))
 from app.studio import depth
-from app.studio.engine import ENGINE, Portfolio
+from app.studio.engine import LEGACY_ENGINE, SUPPORTED_ENGINES, Portfolio
 from app.studio.instance import Lease
 from app.studio.ledger import packed_hash, reconcile
 from app.studio.market import HOUR, SYMBOLS, Market, digest, encode, validate, validate_rule
@@ -58,7 +58,9 @@ def check_depth(doc,planned,events):
 def check(doc,source):
     """No wall-clock substitution. Verify the contents, not the origin, of the supplied receipt."""
     require(doc["mode"]=="public-paper-test" and doc.get("passed") is True,"需要已结束的公开前向验收记录")
-    require(doc.get("version",ENGINE)==ENGINE,"引擎版本不同")
+    # The first bounded 2.0 recorder did not yet write a version field.
+    version=doc.get("version",LEGACY_ENGINE)
+    require(version in SUPPORTED_ENGINES,"引擎版本不同")
     c=checked(doc["config"])
     require(c["hours"]==1 and c["symbols"]==list(SYMBOLS),"当前复核工具仅支持默认三币小时线")
     rules={s:validate_rule(doc["rules"][s]) for s in SYMBOLS}
@@ -71,7 +73,7 @@ def check(doc,source):
     series={s:[bar for bar in source[s] if start-pre*HOUR<=bar.t<end] for s in SYMBOLS}
     require(all(len(v)==pre+n for v in series.values()),"缺少公开行情或预热期")
     require(doc.get("inputHash")==digest(series),"数据摘要与验收记录不一致")
-    p=Portfolio(c,rules,"forward")
+    p=Portfolio(c,rules,"forward",version=version)
     p.state["last"]=start
     p.state["prices"]={s:v[pre-1].c for s,v in series.items()}
     base=series[SYMBOLS[0]][pre-1].c
@@ -104,7 +106,7 @@ def check(doc,source):
     require(all(doc["parity"].get(k) is True for k in ("state","samples","events")),"原实验未通过逐笔对照")
     if "compare" in doc:
         cmp=doc["compare"]
-        require(cmp["stateHash"]==digest(p.state) and cmp["eventsHash"]==digest(events)
+        require(cmp.get("version")==version and cmp["stateHash"]==digest(p.state) and cmp["eventsHash"]==digest(events)
                 and cmp["samplesHash"]==digest(rows) and cmp["checksum"]==last_chain
                 and cmp["bars"]==n and cmp["passed"] is True,"原始复跑摘要不一致")
     if "timing" in doc:
@@ -112,7 +114,7 @@ def check(doc,source):
         require(times["timely"]==n and not times["recovered"] and not times["delayed"]
                 and times["maxLagMs"]==max(t["observed"]-t["boundary"] for t in doc["steps"]),
                 "原始时间统计不一致")
-    return dict(passed=True,engine=ENGINE,start=start,end=end,bars=n,events=len(events),
+    return dict(passed=True,engine=version,start=start,end=end,bars=n,events=len(events),
                 fills=proof["fills"],equity=rows[-1]["equity"],eventsHash=digest(events),
                 samplesHash=digest(rows),stateHash=digest(p.state),
                 depth=check_depth(doc["depth"],planned,events) if "depth" in doc else None)

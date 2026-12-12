@@ -25,7 +25,8 @@ def buy_hold(price, first, cfg):
     return price/(first*(1+cfg["slipBps"]/10000)*(1+cfg["feeBps"]/10000))-1
 
 
-def simulate(c, data, rules=None, start=None, end=None, name="study", stepped=False, *, checkpoint=None):
+def simulate(c, data, rules=None, start=None, end=None, name="study", stepped=False, *, checkpoint=None,
+             version=ENGINE):
     """Use a fresh account per distinct run. End is exclusive. Keep pre-start history for indicators."""
     c = checked(c)
     bm = "BTCUSDT" if "BTCUSDT" in c["symbols"] else c["symbols"][0]
@@ -34,7 +35,7 @@ def simulate(c, data, rules=None, start=None, end=None, name="study", stepped=Fa
     z = len(sample) if end is None else end
     if a < warmup(c)-1 or not a < z <= len(sample):
         raise ValueError("共同历史样本不足，请缩短观察期或先同步更多数据")
-    engine = Portfolio(c, rules, name)
+    engine = Portfolio(c, rules, name, version=version)
     first = sample[a].o
     rows, events = [], []
     for i in range(a,z):
@@ -43,7 +44,7 @@ def simulate(c, data, rules=None, start=None, end=None, name="study", stepped=Fa
         if stepped:
             # Deliberately remove all future data, recreate the engine at irregular checkpoints.
             if i > a and (i-a)%37 == 0:
-                engine = Portfolio(c, rules, name, json.loads(encode(engine.state)))
+                engine = Portfolio(c, rules, name, json.loads(encode(engine.state)), version=version)
             short = {s:v[i-(warmup(c)-1):i+1] for s,v in data.items()}
             row, batch = engine.step(short, warmup(c)-1)
         else:
@@ -70,16 +71,17 @@ def passive(c,data,start,end,bm):
                 basket=line(assets,budget))
 
 
-def comparison_group(c,rules,series_hash):
+def comparison_group(c,rules,series_hash,*,version=ENGINE):
     # Different warmups may precede the same evaluation calendar.
     keys=("hours","symbols","capital","feeBps","slipBps","delay","participation")
-    return digest([ENGINE,series_hash,rules,{k:c[k] for k in keys}])
+    return digest([version,series_hash,rules,{k:c[k] for k in keys}])
 
 
 def comparable(a,b):
     if a["id"]==b["id"]:
         raise ValueError("请选择另一份报告")
-    if (not a.get("comparisonGroup") or a["comparisonGroup"]!=b.get("comparisonGroup")
+    if (a.get("version")!=b.get("version") or not a.get("comparisonGroup")
+            or a["comparisonGroup"]!=b.get("comparisonGroup")
             or a["start"]!=b["start"] or a["end"]!=b["end"]):
         raise ValueError("对比要求引擎、正式区间行情、周期、标的顺序、本金、成本、延迟、参与率和交易规则相同")
 
@@ -128,7 +130,7 @@ def independent_windows(reports,data,begin,end,days,*,checkpoint=None):
         z=a+width
         row={"start":sample[a].t,"end":sample[z-1].t+step,"trials":[]}
         for doc in reports:
-            run=simulate(doc["config"],data,doc["rules"],a,z,checkpoint=checkpoint)
+            run=simulate(doc["config"],data,doc["rules"],a,z,checkpoint=checkpoint,version=doc["version"])
             metrics=run.metrics
             selected={k:metrics[k] for k in ("total","maxDD","fees","slippage","avgExposure",
                     "activeBars","bars","trades","sells","flatAt","afterFlat","smallSample","benchmark")}
@@ -149,7 +151,7 @@ def independent_windows(reports,data,begin,end,days,*,checkpoint=None):
             stopped=sum(t["status"]=="stopped" for t in trials),
             smallSamples=sum(t["smallSample"] for t in trials),
             beatBenchmark=sum(t["total"]>t["benchmark"] for t in trials)))
-    result=dict(format="astra-windows/1",engine=ENGINE,days=days,barsPerWindow=width,count=count,
+    result=dict(format="astra-windows/1",engine=left["version"],days=days,barsPerWindow=width,count=count,
                 reportStart=left["start"],start=sample[start].t,end=left["end"],omittedBars=start-begin,
                 benchmark=left["benchmark"],summaries=summaries,rows=rows)
     return dict(result,checksum=digest(result))
@@ -157,15 +159,16 @@ def independent_windows(reports,data,begin,end,days,*,checkpoint=None):
 
 def report(result, data, start, end):
     engine, perf = result.engine, result.metrics
+    version = engine.state["version"]
     c = engine.c
     watch = {s:bars[start-warmup(c)+1:end] for s,bars in data.items()}
     period=digest({s:bars[start:end] for s,bars in data.items()})
-    return dict(version=ENGINE, config=c, rules=engine.rules, metrics=perf, benchmark=result.benchmark,
-                periodHash=period,comparisonGroup=comparison_group(c,engine.rules,period),
+    return dict(version=version, config=c, rules=engine.rules, metrics=perf, benchmark=result.benchmark,
+                periodHash=period,comparisonGroup=comparison_group(c,engine.rules,period,version=version),
                 passive=passive(c,data,start,end,result.benchmark),
                 beforeFlat=before_flat(result.rows,perf),
                 start=result.rows[0]["ts"]-HOUR*c["hours"], end=result.rows[-1]["ts"],
-                historyHash=digest(watch), settingsHash=digest([ENGINE,c,engine.rules]),
+                historyHash=digest(watch), settingsHash=digest([version,c,engine.rules]),
                 eventsHash=digest(result.events), plotVersion=2,
                 curve=sampled(result.rows,initial=c["capital"]),
                 terminal=engine.state, monteCarlo=bootstrap(result.rows,c["capital"],c["hours"]))
@@ -184,7 +187,7 @@ def compact(m):
                                "sharpe","avgExposure","smallSample","activeBars","bars")}
 
 
-def evaluation(c, data, rules=None, start=None, end=None, *, saved=None, checkpoint=None):
+def evaluation(c, data, rules=None, start=None, end=None, *, saved=None, checkpoint=None, version=ENGINE):
     """Run robustness checks on a common calendar. No evaluation period selects a live setting."""
     c = checked(c)
     rules = rules or DEFAULT_RULES
@@ -220,7 +223,7 @@ def evaluation(c, data, rules=None, start=None, end=None, *, saved=None, checkpo
     split = a+width*3
 
     def trial(config, begin=a, finish=z):
-        return compact(simulate(config,data,rules,begin,finish,checkpoint=checkpoint).metrics)
+        return compact(simulate(config,data,rules,begin,finish,checkpoint=checkpoint,version=version).metrics)
 
     # Three rolling training windows of 2/5 each and the following disjoint test folds.
     folds = []
@@ -231,11 +234,11 @@ def evaluation(c, data, rules=None, start=None, end=None, *, saved=None, checkpo
         scale,best,train = max(scores,key=lambda row:(row[2]["total"]-row[2]["maxDD"],-abs(1-row[0])))
         folds.append(dict(trainStart=sample[l].t, testStart=sample[m].t, end=sample[r-1].t+HOUR*c["hours"],
                           scale=scale, train=train, test=trial(best,m,r)))
-    result = simulate(c,data,rules,a,z,checkpoint=checkpoint)
+    result = simulate(c,data,rules,a,z,checkpoint=checkpoint,version=version)
     stress = dict(c,feeBps=min(c["feeBps"]*2,200),slipBps=min(c["slipBps"]*2,500))
     # Compare identical events (including rejections), balances and timestamps against truncated history.
     prefix_end = min(z,a+max(256,min(n,2000)))
-    stepped = simulate(c,data,rules,a,prefix_end,stepped=True,checkpoint=checkpoint)
+    stepped = simulate(c,data,rules,a,prefix_end,stepped=True,checkpoint=checkpoint,version=version)
     # A close and the following open share timestamps. Compare the exact event prefix.
     parity = (result.events[:len(stepped.events)] == stepped.events and
               result.rows[:prefix_end-a] == stepped.rows and

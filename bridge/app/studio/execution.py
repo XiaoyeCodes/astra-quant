@@ -14,6 +14,24 @@ def quantize(number: float, decimals: int, up=False):
                                                rounding=ROUND_UP if up else ROUND_DOWN))
 
 
+def slipped_price(price, bps, decimals, buying):
+    """Apply quoted decimal bps before rounding once to a venue price tick.
+
+    A binary product such as 44618 * .995 can fall just below an exact tick.
+    Divide integers so the rounding decision never sees that intermediate.
+    Prices and basis points have already been range-checked.
+    """
+    base, scale = Decimal(str(price)).as_integer_ratio()
+    change, unit = Decimal(str(bps)).as_integer_ratio()
+    unit *= 10000
+    ticks = 10 ** decimals
+    steps, remainder = divmod(base * (unit + change if buying else unit - change) * ticks,
+                              scale * unit)
+    if buying and remainder:
+        steps += 1
+    return steps / ticks
+
+
 def money(x):
     return round(x, 8)
 
@@ -73,9 +91,17 @@ def proof(state):
 
 
 class SpotBroker:
-    def __init__(self, state, config, rules):
+    def __init__(self, state, config, rules, *, legacy_prices=False):
         self.state, self.c, self.rules = state, config, rules
+        self.legacy_prices = legacy_prices
         self.events = []
+
+    def _price(self, price, places, buying):
+        if self.legacy_prices:
+            # Existing V2.0 accounts and reports must replay their original arithmetic.
+            slip = self.c["slipBps"]/10000
+            return quantize(price*(1+slip if buying else 1-slip), places, up=buying)
+        return slipped_price(price, self.c["slipBps"], places, buying)
 
     def emit(self, kind, reason, **details):
         self.state["seq"] += 1
@@ -110,7 +136,7 @@ class SpotBroker:
             free = max(0, book["cash"] - reserved(st, key))
             # Include anticipated price impact and fee in the reservation. A worse gap can
             # still cause an IOC partial fill. Never borrow from a different book.
-            estimated_px = quantize(price*(1+c["slipBps"]/10000), rule["price"], up=True)
+            estimated_px = self._price(price,rule["price"],True)
             amount = min(amount, free/(1+self.fee))
             qty = quantize(amount/estimated_px, rule["size"])
             reserve = min(free, money(qty*estimated_px*(1+self.fee) + 1e-8))
@@ -160,8 +186,7 @@ class SpotBroker:
                 self.emit("cancel", "风控冻结", **order)
                 continue
             rule = self.rules[s]
-            slip = c["slipBps"]/10000
-            px = quantize(prices[s]*(1+slip if buying else 1-slip), rule["price"], up=buying)
+            px = self._price(prices[s],rule["price"],buying)
             if px <= 0:
                 self.emit("reject", "无法按价格精度成交", **order)
                 continue
