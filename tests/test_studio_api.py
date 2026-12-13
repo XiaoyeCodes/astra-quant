@@ -54,6 +54,29 @@ class StudioHTTP(unittest.TestCase):
             time.sleep(.04)
         self.fail("job timeout")
 
+    def test_gpt_window_needs_explicit_consent_and_has_no_instant_call(self):
+        path="observe-window"
+        yes={"hours":6,"confirm":"按小时发送公开行情"}
+        self.submit(path,yes,404)
+        self.rt.ai=self.rt.openai=True
+        self.submit(path,yes,400)
+        self.rt.auto=True
+        for invalid in [{"hours":6},{"hours":1,"confirm":"发送公开行情"},
+                        dict(yes,hours=True),dict(yes,hours=48),dict(yes,hours=-1)]:
+            self.submit(path,invalid,400)
+        self.assertIsNone(self.rt.observation_window)
+        with patch.object(advisory,"observe_openai",new_callable=AsyncMock) as observe:
+            window=self.submit(path,yes)["window"]
+            self.assertEqual(window["through"]-window["next"],5*HOUR)
+            status=self.c.get(self.url+"status").json()
+            self.assertEqual(status["aiWindow"],window)
+            self.assertFalse(status["live"])
+            self.assertEqual(status["model"],"gpt-6.3-astra")
+            self.assertIsNone(self.submit(path,{"hours":0})["window"])
+            self.submit("observe",{},404)
+            observe.assert_not_called()
+            self.assertEqual(self.rt.service.listing(),[])
+
     def test_windows_are_read_only_and_job_export_is_exact(self):
         key=self.rt.service.study(single())
         job=self.submit("windows",{"id":key,"days":7})["job"]

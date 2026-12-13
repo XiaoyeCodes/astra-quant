@@ -1,12 +1,14 @@
 """Immutable observation-only AI decisions. No execution or position functions."""
 from __future__ import annotations
 
+import asyncio
 import json
 import statistics
 
 from .. import llm, regime
 from .ledger import IntegrityError
-from .market import HOUR, boundary, digest, encode, now_ms
+from . import openai_advisor
+from .market import HOUR, SYMBOLS, boundary, digest, encode, now_ms
 from .strategies import CATALOG
 
 BTC = "BTCUSDT"
@@ -51,6 +53,48 @@ def radar(market):
     except (ValueError,ArithmeticError,OSError):
         return None
     return dict(result,asOf=sample[-1].t+HOUR,current=sample[-1].t+HOUR==boundary())
+
+
+def recorded(db, stamp):
+    with db.transaction() as conn:
+        return conn.execute("SELECT 1 FROM forecasts WHERE id=?",(digest([BTC,stamp])[:20],)).fetchone() is not None
+
+
+def store_openai(service, body):
+    """Only called for locally produced observations. No HTTP endpoint accepts an answer."""
+    data=openai_advisor.hourly(service.market)
+    stamp=data[BTC][-1].t+HOUR
+    key=digest([BTC,stamp])[:20]
+    if (body["input"]["hash"]!=digest(data[BTC]) or body["input"]["marketsHash"]!=digest(data)
+            or not stamp<=body["created"]<=now_ms() or body["created"]>=stamp+HOUR
+            or body["entry"]!=stamp+HOUR or body["target"]!=stamp+25*HOUR
+            or body["method"]!="btc-next-24h-v1" or body["input"]["system"]!=openai_advisor.SYSTEM):
+        raise ValueError("模型请求期间行情有变化或已跨小时，跳过本次观察")
+    with service.db.transaction(True) as db:
+        if stamp!=boundary() or now_ms()//HOUR*HOUR!=stamp:
+            raise ValueError("模型请求期间已跨收盘，当前判断已过期")
+        inserted=db.execute("INSERT OR IGNORE INTO forecasts(id,sym,ts,body) VALUES(?,?,?,?)",
+                            (key,BTC,stamp,_sealed(key,stamp,body))).rowcount
+        if not inserted:
+            raise ValueError("这个小时已有观察，跳过重复记录")
+    return key
+
+
+async def observe_openai(service, hub):
+    stamp=boundary()
+    if now_ms()//HOUR*HOUR!=stamp or recorded(service.db,stamp):
+        raise ValueError("正在等待新收盘，或本小时已有观察")
+    bars=await asyncio.to_thread(openai_advisor.hourly,service.market)
+    # Fresh quotes are supplementary. Never turn a missing quote into an invented last trade.
+    for i in range(13):
+        quotes={s:hub.snapshot(s) for s in SYMBOLS}
+        if all(q["status"] in ("ok","disabled") for q in quotes.values()) or i==12:
+            break
+        await asyncio.sleep(.4)
+    if stamp!=boundary() or now_ms()//HOUR*HOUR!=stamp or recorded(service.db,stamp):
+        raise ValueError("观察窗口已变化，请等待新收盘")
+    result=await openai_advisor.classify(bars,quotes)
+    return await asyncio.to_thread(store_openai,service,result)
 
 
 async def observe(service):
@@ -107,6 +151,13 @@ def score(service):
             future=[rows.get(t) for t in range(d["entry"],d["target"],HOUR)]
             if digest(history)!=d["input"]["hash"] or len(future)!=24 or None in future:
                 continue
+            if "marketsHash" in d["input"]:
+                try:
+                    inputs=service.market.data(SYMBOLS,1,start=record["ts"]-200*HOUR,end=record["ts"])
+                except (ValueError,OSError):
+                    continue
+                if digest(inputs)!=d["input"]["marketsHash"]:
+                    continue
             entry,close=rows[d["entry"]].o,rows[d["target"]-HOUR].c
             ret=close/entry-1
             # Same cost model for both long-or-cash hypotheses. Independent, possibly overlapping trials.

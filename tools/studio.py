@@ -67,8 +67,32 @@ def stop(root,info):
     raise RuntimeError("已请求正常关闭。服务仍可能在等待后台任务完成，请稍后检查 status。")
 
 
+def load_openai_profile(root):
+    """A local reference only. The secret remains in the selected source file."""
+    if "ASTRA_ENABLE_AI" in os.environ or "ASTRA_AI_PROVIDER" in os.environ:
+        return
+    profile=root/"studio-openai.json"
+    if not profile.is_file():
+        return
+    try:
+        if profile.is_symlink() or profile.stat().st_size>4096:
+            raise ValueError
+        spec=json.loads(profile.read_text(encoding="utf-8-sig"))
+        if not isinstance(spec,dict) or set(spec)!={"keyFile","label"}:
+            raise ValueError
+        path,label=spec["keyFile"],spec["label"]
+        if (not isinstance(path,str) or not Path(path).is_absolute() or path.startswith(("//","\\\\"))
+                or not isinstance(label,str) or not label.strip() or len(label)>120):
+            raise ValueError
+        os.environ.update(ASTRA_ENABLE_AI="1",ASTRA_AI_PROVIDER="openai",
+                          ASTRA_OPENAI_KEY_FILE=path,ASTRA_OPENAI_KEY_LABEL=label)
+    except (ValueError,OSError):
+        print("已忽略无效的本地模型配置，AI 观察保持关闭。")
+
+
 def serve(root,args):
     import uvicorn
+    load_openai_profile(root)
     from app.studio.api import create_app
     current=running(root)
     if current:

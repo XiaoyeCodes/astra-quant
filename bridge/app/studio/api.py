@@ -24,11 +24,11 @@ from starlette.staticfiles import StaticFiles
 from .. import llm
 from ..config import settings
 from ..security import LocalOnlyGuard
-from . import advisory, backup, demo, research, depth, matrix
+from . import advisory, backup, demo, research, depth, matrix, openai_advisor
 from .engine import ENGINE, SUPPORTED_ENGINES
 from .instance import Lease, InUse
 from .ledger import Conflict, IntegrityError
-from .market import DataError, HOUR, Market, PublicFeed, SYMBOLS, DEFAULT_RULES, encode, now_ms, validate
+from .market import DataError, HOUR, Market, PublicFeed, SYMBOLS, DEFAULT_RULES, boundary, encode, now_ms, validate
 from .quotes import QuoteHub
 from .service import PLAN_FORMAT, Service, active, read_plan, study_plan
 from .strategies import CATALOG, default_config
@@ -95,7 +95,10 @@ class Runtime:
         self._pulse_cache={}
         self._pulse_locks={symbol:asyncio.Lock() for symbol in SYMBOLS}
         self.quotes=QuoteHub(PublicFeed(settings.bitget_proxy), os.getenv("ASTRA_LIVE_QUOTES","1")=="1")
-        self.ai=os.getenv("ASTRA_ENABLE_AI")=="1" and llm.available()
+        self.openai=os.getenv("ASTRA_AI_PROVIDER","").lower()=="openai"
+        self.ai=os.getenv("ASTRA_ENABLE_AI")=="1" and (
+            bool(openai_advisor.api_key()) if self.openai else llm.available())
+        self.observation_window=None
         self.auto=os.getenv("ASTRA_AUTO_SYNC","1")=="1"
         self.started=now_ms()
 
@@ -119,7 +122,7 @@ class Runtime:
             self.monitor=asyncio.create_task(self._monitor())
 
     async def stop(self):
-        await self.quotes.stop()
+        self.observation_window=None
         if self.monitor:
             # Do not release the lease while a worker thread may be committing a bar.
             self.stopping.set()
@@ -128,6 +131,7 @@ class Runtime:
             self.monitor=None
         if self.tasks:
             await asyncio.gather(*list(self.tasks),return_exceptions=True)
+        await self.quotes.stop()
         self.lease.close()
 
     def _yield_to_paper(self):
@@ -149,13 +153,14 @@ class Runtime:
             with contextlib.suppress(OSError,sqlite3.Error):
                 svc.db.note("depth","盘口观察未能保存，模拟账户提交未受影响")
 
-    def _sync(self,days):
+    def _sync(self,days,*,observe_only=False):
         svc=self.service
         try:
             svc.market.sync(days)
             self.last_sync=now_ms()
             self.error=None
-            self._tick()
+            if not observe_only:
+                self._tick()
             advisory.score(svc)
             svc.db.note("sync","公开行情已同步")
             return self.last_sync
@@ -164,12 +169,51 @@ class Runtime:
             svc.db.note("error",self.error)
             raise
 
+    def set_observation_window(self, hours):
+        if not self.ai or not self.openai or not self.auto:
+            raise ValueError("自动研判需要启用 GPT 与自动同步")
+        if type(hours) is not int or hours not in (0,1,6,24):
+            raise ValueError("请选择 1、6、24 个整点，或关闭自动研判")
+        now=now_ms()//HOUR*HOUR
+        self.observation_window=dict(next=now+HOUR,through=now+hours*HOUR) if hours else None
+        return dict(window=self.observation_window)
+
+    def observation_due(self):
+        window=self.observation_window
+        if not window:
+            return False
+        stamp=boundary()
+        if stamp>window["through"]:
+            self.observation_window=None
+            return False
+        return stamp>=window["next"] and stamp==now_ms()//HOUR*HOUR
+
+    def request_observation(self):
+        if not self.ai:
+            raise ValueError("模型未启用")
+        fn=(lambda:advisory.observe_openai(self.service,self.quotes)) if self.openai else (
+            lambda:advisory.observe(self.service))
+        return self.queue("observe",fn)
+
+    def observe_if_due(self):
+        if not self.observation_due():
+            return
+        stamp=boundary()
+        window=self.observation_window
+        # At most one automatic attempt per close. Never backfill missed calls or retry a paid timeout.
+        self.observation_window=dict(next=stamp+HOUR,through=window["through"]) if stamp<window["through"] else None
+        if advisory.recorded(self.service.db,stamp):
+            return
+        if not any(j["kind"]=="observe" and j["state"]=="running" for j in self.jobs.values()):
+            self.request_observation()
+
     async def _monitor(self):
         while not self.stopping.is_set():
             try:
                 self.last_poll=now_ms()
                 runs,_=await asyncio.to_thread(self.service.db.scan)
-                if any(d["mode"]=="paper" and active(d) for d in runs):
+                paper=any(d["mode"]=="paper" and active(d) for d in runs)
+                if paper or self.observation_due():
                     m=await asyncio.to_thread(self.service.market.summary)
                     try:
                         stamp=self.service.market.instruments()["ts"]
@@ -178,9 +222,11 @@ class Runtime:
                     if (not all(row["current"] for row in m.values()) or not stamp
                             or not 0 <= now_ms()-stamp < 23*HOUR):
                         if not self.service.market.lock.locked():
-                            await asyncio.to_thread(self._sync,30)
-                    else:
+                            await asyncio.to_thread(self._sync,30,observe_only=not paper)
+                    elif paper:
                         await asyncio.to_thread(self._tick)
+                    if not self.stopping.is_set() and not self.service.market.lock.locked():
+                        self.observe_if_due()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -208,7 +254,8 @@ class Runtime:
                     live=False,legacy=self.legacy,auto=self.auto,now=now_ms(),
                     quarantine=quarantine,demo=rehearsals,
                     started=self.started,lastSync=self.last_sync,lastPoll=self.last_poll,lastDepth=self.last_depth,error=err,
-                    aiEnabled=self.ai,model=settings.llm_model if self.ai else None,
+                    aiEnabled=self.ai,model=(openai_advisor.MODEL if self.openai else settings.llm_model) if self.ai else None,
+                    aiProvider="openai" if self.openai else "legacy",aiWindow=self.observation_window,
                     market=svc.market.summary(),instruments=info,
                     runs=svc.listing(),reports=svc.db.reports(),catalog=CATALOG,defaults=default_config(),
                     notes=svc.db.notes(),radar=advisory.radar(svc.market),advice=advisory.summary(svc.db))
@@ -226,7 +273,7 @@ class Runtime:
                 result=await fn()
                 j.update(state="done",value=result)
             except (ValueError,llm.LLMError) as exc:
-                j.update(state="failed",error=str(exc)[:180] if not isinstance(exc,llm.LLMError)
+                j.update(state="failed",error=str(exc)[:180] if isinstance(exc,openai_advisor.ModelError) or not isinstance(exc,llm.LLMError)
                          else "模型请求未成功，检查配置和网络")
             except Exception as exc:
                 LOG.error("task %s: %s",kind,type(exc).__name__)
@@ -406,7 +453,11 @@ class Runtime:
             if p=="backup":
                 return self.queue("backup",lambda:thread(self._backup))
             if p=="observe" and self.ai and b.get("confirm")=="发送公开行情":
-                return self.queue("observe",lambda:advisory.observe(svc))
+                return self.request_observation()
+            if p=="observe-window" and self.ai and self.openai:
+                if b.get("hours")!=0 and b.get("confirm")!="按小时发送公开行情":
+                    raise ValueError("请先确认自动发送公开行情")
+                return self.set_observation_window(b.get("hours"))
         return response({"error":"没有此操作或该功能未启用"},404)
 
     async def handle(self,request):

@@ -92,6 +92,25 @@ class TestQuotes(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(hub.stream)
         self.assertFalse(hub.latest)
 
+    async def test_start_fallback_before_expiry_without_extending_the_quote_lifetime(self):
+        hub=self.hub
+        hub.snapshot(BTC)
+        hub.started=time.monotonic()-10
+        hub._message(frame())
+        self.clock.return_value=NOW+quotes.REST_START_AGE_MS-1
+        self.assertEqual(hub.snapshot(BTC)["source"],"ws")
+        self.assertNotIn(BTC,hub.pending)
+        hub.feed.get.side_effect=TimeoutError()
+        self.clock.return_value=NOW+quotes.REST_START_AGE_MS
+        for _ in range(10):
+            self.assertEqual(hub.snapshot(BTC)["ts"],NOW)
+        await hub.pending[BTC]
+        hub.feed.get.assert_called_once_with("tickers",symbol=BTC)
+        self.clock.return_value=NOW+quotes.MAX_AGE_MS+1
+        self.assertEqual(hub.snapshot(BTC),dict(status="stale",symbol=BTC))
+        hub._message(frame(ts=self.clock.return_value))
+        self.assertEqual(hub.snapshot(BTC)["source"],"ws")
+
     async def test_offline_disabled_and_invalid_responses(self):
         hub = self.hub
         hub.enabled = False

@@ -12,6 +12,7 @@ from .market import SYMBOLS, now_ms
 LOG = logging.getLogger("astra.studio.quotes")
 PUBLIC_WS = "wss://ws.bitget.com/v3/ws/public"
 MAX_AGE_MS = 5_000
+REST_START_AGE_MS = 2_500
 IDLE_SECONDS = 15
 
 
@@ -150,9 +151,11 @@ class QuoteHub:
             self.idle.cancel()
         self.idle = asyncio.get_running_loop().call_later(IDLE_SECONDS, self._disconnect)
         quote = self.latest.get(symbol)
-        fresh = quote and -1500 <= now_ms() - quote["ts"] <= MAX_AGE_MS
-        # At most one REST request per symbol, shared even across several tabs.
-        if (now - self.started >= 2 and (not fresh or quote["source"] != "ws")
+        age = now_ms() - quote["ts"] if quote else None
+        fresh = age is not None and -1500 <= age <= MAX_AGE_MS
+        # Leave time for REST to answer before a stalled stream reaches the hard expiry.
+        # At most one request per symbol, shared even across several tabs.
+        if (now - self.started >= 2 and (not fresh or quote["source"] != "ws" or age >= REST_START_AGE_MS)
                 and now >= self.retry_at.get(symbol, 0)
                 and (symbol not in self.pending or self.pending[symbol].done())):
             self.retry_at[symbol] = now + 1

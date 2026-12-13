@@ -47,7 +47,7 @@ SOURCE=[
     *("bridge/app/"+s+".py" for s in ("__init__","config","llm","regime","security")),
     *("bridge/app/studio/"+s+".py" for s in ("__init__","advisory","api","backup","demo","engine",
                                              "depth","execution","instance","intrabar","ledger","market","matrix","metrics",
-                                             "quotes","replay","research","service","strategies")),
+                                             "openai_advisor","quotes","replay","research","service","strategies")),
 ]
 DOCS=["docs/ARCHITECTURE_V2.md","docs/STUDIO.md","docs/VALIDATION_V2.md","docs/STUDIO_PROMPT.md",
       "docs/LIVE_CHECKLIST.md"]

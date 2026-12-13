@@ -285,6 +285,29 @@ def check(browser,url,runtime,args):
         goto("ai",'[data-action="observe"]')
         assert page.locator('[data-action="observe"]').is_disabled()
         capture("observer")
+        # The monitor was never started. Check confirmation and cancellation without any model request.
+        previous=(runtime.ai,runtime.openai,runtime.auto)
+        try:
+            runtime.ai=runtime.openai=runtime.auto=True
+            page.reload()
+            show("#aiHours")
+            page.select_option("#aiHours","6")
+            click("aiStart")
+            show("#confirm[open]")
+            assert "6 次" in page.locator("#explain").inner_text()
+            assert runtime.observation_window is None
+            page.locator("#approve").click()
+            show('[data-action="aiStop"]')
+            window=runtime.observation_window
+            assert window["through"]-window["next"]==5*HOUR
+            click("aiStop")
+            show("#aiHours")
+            assert runtime.observation_window is None
+            assert not any(job["kind"]=="observe" for job in runtime.jobs.values())
+        finally:
+            runtime.ai,runtime.openai,runtime.auto=previous
+            page.reload()
+            show('[data-action="observe"]')
         if not args.cache:
             goto("lab","#builder")
             click("paper")

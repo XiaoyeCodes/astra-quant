@@ -842,11 +842,50 @@
     if(d&&!risk) plots.display(d.curve,true,d.config.capital);
   }
 
+  function modelPanel(gpt,job) {
+    const latest=state.advice.recent[0], a=latest?.answer, schedule=state.aiWindow;
+    const beijing=t=>date(t+8*hour,19).slice(5);
+    const model=gpt?'GPT-6.3 Astra':state.model;
+    const fresh=!!latest && latest.ts===state.radar?.asOf && state.radar?.current;
+    const snapshots=Object.entries(a?.snapshot||{});
+    if(!gpt && !latest) return '';
+    const control=!gpt||!state.aiEnabled?'':!state.auto?
+      '<p class="note">手动模式仅支持单次研判。</p>':
+      schedule?`<div class="row"><p class="sub">下次 ${beijing(schedule.next)} 北京时间<br>截至 ${beijing(schedule.through)} 收盘</p>
+        ${action('aiStop','停止自动研判','quiet')}</div>`:
+      `<div class="row ai-controls"><select id="aiHours" aria-label="自动研判时长">
+        <option value="1">下一个整点</option><option value="6">接下来 6 个整点</option><option value="24">接下来 24 个整点</option></select>
+        ${action('aiStart','开启自动研判','quiet')}</div>`;
+    return `<section class="panel ai-panel">
+      <div class="bar-ai">${heading('行情研判',pill(job?.state==='running'?'研判中':fresh?'本小时记录':latest?'上次记录':'待研判',fresh?'up':''))}
+        <small class="mono">${esc(a?.model||model||'')}</small></div>
+      ${job?.state==='failed'?`<p class="alert bad">${esc(job.error)}</p>`:''}
+      ${latest?`<div class="ai-grid"><div>
+        <p class="kicker">BTC / USDT　·　${beijing(latest.created)} 北京时间</p>
+        <div class="regime"><b class="${colors[a.regime]||''}">${esc(regimes[a.regime]||a.label)}</b><span>模型自评 ${pct(a.confidence,false,0)}</span></div>
+        <p>适配策略　<strong>${strategy(a.strategy)}</strong></p>
+        <p class="sub">${esc(a.fit||'')}</p>
+        ${a.strategy!=='idle'&&Object.hasOwn(state.catalog,a.strategy)?`<a href="#lab/${esc(a.strategy)}">查看策略参数 →</a>`:''}
+      </div><div class="ai-reasons">
+        ${(a.reasons||[]).map(v=>`<p>${esc(v)}</p>`).join('')}
+        ${a.invalidation?`<p class="warn">需重新评估　${esc(a.invalidation)}</p>`:''}
+      </div></div>
+      <div class="badges ai-tags">${snapshots.map(([k,v])=>`<span class="pill">${sym(k)}　${num(v.last)}　${pct(v.sinceClosePct/100,true,3)}</span>`).join('')}</div>
+      <p class="sub">依据 ${beijing(latest.ts)} 收盘数据${snapshots.length?'及盘中公开报价。上方涨跌相对该小时收盘。':'。'} 模型自评不等于胜率。策略建议不改变仓位。</p>`:
+        '<p class="sub">根据三种现货行情，在五种策略与观望中选择研究候选，记录依据与失效条件。</p>'}
+      ${gpt?`<div class="auto-ai"><div><h3>逐小时研判　${pill(schedule?'运行中':'已关闭',schedule?'up':'')}</h3>
+        <p class="sub">每个整点收盘后至多请求一次，按 API 用量计费。到期或工作台重启即停止。</p></div>${control}</div>`:''}
+    </section>`;
+  }
   function observation() {
     const a=state.advice, r=state.radar;
-    page.innerHTML=hero('05　/　OBSERVATIONS','AI 观察','仅观察 BTC/USDT。记录与评分独立保存，模型没有下单、改仓或修改风控的权限。',
-      action('observe','记录本小时判断','primary',!state.aiEnabled||!r?.current?'disabled':''))+
-      `<div class="stack"><div class="dash"><section class="panel">
+    const gpt=state.aiProvider==='openai',job=state.jobs.filter(j=>j.kind==='observe').at(-1);
+    const recorded=r?.current&&a.recent.some(x=>x.ts===r.asOf);
+    const ready=r?.current&&(!gpt||Object.values(state.market).every(m=>m.current&&m.count>=200));
+    page.innerHTML=hero('05　/　OBSERVATIONS','AI 观察',(gpt?'参考 BTC、ETH、SOL，判断 BTC 趋势与策略适配性。':'观察 BTC/USDT。')+'模型没有下单、改仓或修改风控的权限。',
+      action('observe',recorded?'本小时已记录':job?.state==='running'?'研判中…':'记录本小时判断','primary',recorded||job?.state==='running'||!state.aiEnabled||!ready?'disabled':''))+
+      `<div class="stack">${gpt&&state.aiEnabled&&!ready?'<p class="note">单次研判需要 BTC、ETH、SOL 各 200 根最新的完整小时线。请点击上方「同步行情」更新数据。逐小时研判开启后会自动同步。</p>':''}
+        ${modelPanel(gpt,job)}<div class="dash"><section class="panel">
         ${heading('观察表现',pill(state.aiEnabled?state.model:'模型未启用',state.aiEnabled?'up':''))}
         ${a.invalid?`<p class="alert bad">${a.invalid} 条观察记录校验未通过，已从统计中隔离。请核对备份。</p>`:''}
         ${a.overdue?`<p class="alert">${a.overdue} 条记录已到期，需同步行情并核对原始输入后才能评分。</p>`:''}
@@ -863,7 +902,7 @@
           <td>${esc(regimes[t.baseline])}</td><td>${pill(regimes[t.answer.regime]||t.answer.regime,colors[t.answer.regime])}<small> ${esc(t.answer.model)} · ${pct(t.answer.confidence,false,0)}</small></td>
           <td>${strategy(t.answer.strategy)}</td>${gain(t.result?.change)}${gain(t.result?t.result.aiNet-t.result.ruleNet:null)}
           <td class="wrap">${esc([t.answer.reasons].flat().join(' · '))}</td></tr>`)):
-          empty('暂无观察记录','模型判断只有在手动确认后才会写入。仅使用本地策略研究时无需配置模型。')}
+          empty('暂无观察记录','可手动研判或开启定时段观察。仅使用本地策略研究时无需配置模型。')}
       </section></div>`;
   }
   async function refresh(quiet=false) {
@@ -878,7 +917,10 @@
       const changed=JSON.stringify(previous?.market)!==JSON.stringify(next.market);
       const current=account && state.runs.find(r=>r.id===account.id);
       const redraw=(name==='market' && (changed || JSON.stringify(previous?.runs)!==JSON.stringify(next.runs) ||
-        JSON.stringify(previous?.reports)!==JSON.stringify(next.reports))) || (name==='ai' && (changed || previous?.advice.scored!==next.advice.scored))
+        JSON.stringify(previous?.reports)!==JSON.stringify(next.reports))) || (name==='ai' && (changed || previous?.advice.scored!==next.advice.scored
+          ||previous?.advice.recent[0]?.id!==next.advice.recent[0]?.id||previous?.aiWindow?.next!==next.aiWindow?.next
+          ||previous?.aiWindow?.through!==next.aiWindow?.through||previous?.aiProvider!==next.aiProvider
+          ||previous?.aiEnabled!==next.aiEnabled||JSON.stringify(previous?.jobs)!==JSON.stringify(next.jobs)))
         || (name==='books' && (current?.revision!==account?.revision || current?.issue!==account?.issue ||
           previous?.runs.length!==next.runs.length || (account?.mode==='paper' && (changed||previous?.lastDepth!==next.lastDepth))))
         || (name==='risk' && (changed || current?.revision!==account?.revision || current?.issue!==account?.issue ||
@@ -1050,8 +1092,15 @@
       const name=await task('backup',{},'正在备份工作台账本和缓存');
       await refresh(); toast('备份已保存　studio/backups/'+name);return;
     }
+    if(key==='aiStart'||key==='aiStop') {
+      const hours=key==='aiStop'?0:Number($('#aiHours').value);
+      if(hours&&!await confirmAction('开启 GPT 自动研判？',`接下来 ${hours} 个整点收盘后，最多调用 ${hours} 次 GPT-6.3 Astra。只发送三个交易对的公开行情摘要、指标和策略说明，产生 OpenAI API 费用。模型无交易权限。`))return;
+      await api('observe-window',{hours,confirm:'按小时发送公开行情'});
+      await refresh();toast(hours?'自动研判已开启':'自动研判已停止，已发出的请求可能仍会完成');return;
+    }
     if(key==='observe') {
-      if(!await confirmAction('发送公开行情给模型？','将向已配置的模型服务发送 BTC 公开行情摘要、指标与策略描述，可能发生模型调用费用。不会发送账户或持仓。')) return;
+      const scope=state.aiProvider==='openai'?'BTC、ETH、SOL':'BTC';
+      if(!await confirmAction('发送公开行情给模型？',`将向已配置的模型服务发送 ${scope} 公开行情摘要、指标与策略描述，可能发生模型调用费用。不会发送账户或持仓。`)) return;
       await task('observe',{confirm:'发送公开行情'},'正在记录观察'); await refresh(); toast('已记录，待后续行情评分'); return;
     }
     if(['pause','resume','archive','seal','review','halt','recover','advance'].includes(key)) await control(button,key);
