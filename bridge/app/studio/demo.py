@@ -1,4 +1,4 @@
-"""Explicit, manual Bitget UTA *demo* rehearsal for one current paper IOC.
+"""CLI-only Bitget UTA *demo* rehearsal of eligible paper IOC orders.
 
 There is no live mode. This module is only used by tools/studio_demo.py. Exchange receipts
 are evidence, not simulation fills. No private credential or raw HTTP response is persisted.
@@ -13,15 +13,16 @@ import http.client
 import json
 import os
 import re
+import ssl
 import time
 from urllib.parse import urlencode
 
 from .ledger import IntegrityError, Conflict
-from .market import HOUR, SYMBOLS, digest, encode, now_ms
+from .market import HOUR, SYMBOLS, boundary, digest, encode, now_ms
 
 BASE="/api/v3/"
 POST={"trade/place-order","trade/cancel-order"}
-GET={"account/assets","trade/order-info","trade/fills","trade/unfilled-orders"}
+GET={"account/assets","trade/order-info","trade/fills","trade/unfilled-orders","market/instruments"}
 TERMINAL={"cancelled","filled"}
 STATES={"live","new","partially_filled",*TERMINAL}
 MAX_AMOUNT=Decimal("25")
@@ -55,6 +56,22 @@ class DemoREST:
         self.key,self.secret,self.passphrase=key,secret,passphrase
         self.account=sha256(key.encode()).hexdigest()[:20]
         self.last_call=0.
+        self.proxy=None
+        endpoint=os.environ.get("ASTRA_DEMO_LOOPBACK_PROXY","")
+        if endpoint:
+            target=re.fullmatch(r"http://(127\.0\.0\.1|\[::1\]):([1-9][0-9]{0,4})",endpoint)
+            if not target or int(target[2])>65535:
+                raise ValueError("模拟交易代理仅支持明确指定的本机 HTTP 回环地址和端口，禁止携带凭据")
+            self.proxy=(target[1].strip("[]"),int(target[2]))
+
+    def _connection(self):
+        if self.proxy is None:
+            return http.client.HTTPSConnection("api.bitget.com",timeout=8)
+        # CONNECT carries no API credentials. HTTPSConnection verifies the tunnel
+        # destination's hostname and certificate before transmitting signed requests.
+        conn=http.client.HTTPSConnection(*self.proxy,timeout=8,context=ssl.create_default_context())
+        conn.set_tunnel("api.bitget.com",443)
+        return conn
 
     @classmethod
     def configured(cls):
@@ -68,7 +85,11 @@ class DemoREST:
         if method=="POST":
             if params.get("category")!="SPOT" or not re.fullmatch("astrad[a-f0-9]{24}",params.get("clientOid","")):
                 raise ValueError("仅允许当前工作台的模拟现货订单")
-            if resource=="trade/place-order" and (params.get("symbol") not in SYMBOLS or
+            if resource=="trade/cancel-order" and set(params)!={"category","clientOid"}:
+                raise ValueError("只能按演练订单编号撤销")
+            if resource=="trade/place-order" and (set(params)!={
+                    "category","symbol","side","qty","price","orderType","timeInForce","clientOid","autoBorrow"}
+                    or params.get("autoBorrow")!="no" or params.get("symbol") not in SYMBOLS or
                     params.get("orderType")!="limit" or params.get("timeInForce")!="ioc" or
                     params.get("side") not in ("buy","sell") or
                     amount(params["qty"],True)*amount(params["price"],True)>MAX_AMOUNT):
@@ -84,13 +105,14 @@ class DemoREST:
         sig=b64encode(hmac.new(self.secret.encode(),content,sha256).digest()).decode()
         headers={"ACCESS-KEY":self.key,"ACCESS-PASSPHRASE":self.passphrase,"ACCESS-TIMESTAMP":stamp,
                  "ACCESS-SIGN":sig,"paptrading":"1","Content-Type":"application/json","locale":"zh-CN"}
-        conn=http.client.HTTPSConnection("api.bitget.com",timeout=8)
+        conn=self._connection()
         try:
             conn.request(method,path,body=body.encode() if body else None,headers=headers)
             resp=conn.getresponse()
             result=json.loads(resp.read(2_000_000))
+            shape=list if resource=="market/instruments" else dict
             if (resp.status!=200 or not isinstance(result,dict) or result.get("code")!="00000"
-                    or not isinstance(result.get("data"),dict)):
+                    or not isinstance(result.get("data"),shape)):
                 code=str(result.get("code")) if isinstance(result,dict) else ""
                 raise Uncertain("交易所响应待核实，代码 "+(code if re.fullmatch("[0-9]{3,8}",code) else "未知"))
             return result["data"]
@@ -100,23 +122,53 @@ class DemoREST:
             conn.close()
 
 
+def source(service, run):
+    d=service.db.read(run)
+    if (d["mode"]!="paper" or d.get("archived") or d.get("recovered")
+            or d["state"]["status"]!="running" or d["config"]["delay"]!=1
+            or any(o["emergency"] for o in d["state"]["pending"])):
+        raise ValueError("需要运行中、未补算、无额外延迟、无保护性委托的前向账户")
+    if service.verify(run)["revision"]!=d["revision"]:
+        raise Conflict("前向账户正在更新")
+    return d
+
+
+def current(service, d):
+    step=d["config"]["hours"]*HOUR
+    if d["state"]["last"]!=boundary()//step*step:
+        return False
+    info=service.market.instruments()
+    stats=service.market.summary()
+    return bool(info["ts"] and 0<=now_ms()-info["ts"]<24*HOUR and all(
+        stats[s]["current"] and d["rules"][s]==info["rules"][s] for s in d["config"]["symbols"]))
+
+
+def check_spot(api,symbol,rule):
+    rows=api.request("GET","market/instruments",{"category":"SPOT","symbol":symbol})
+    matches=[r for r in rows if isinstance(r,dict) and r.get("symbol")==symbol] if isinstance(rows,list) else []
+    if len(matches)!=1 or symbol not in SYMBOLS:
+        raise ValueError("模拟现货交易对不可用")
+    item=matches[0]
+    if (item.get("status")!="online" or item.get("category")!="SPOT" or item.get("quoteCoin")!="USDT"
+            or item.get("baseCoin")!=symbol[:-4] or item.get("pricePrecision")!=str(rule["price"])
+            or item.get("quantityPrecision")!=str(rule["size"])
+            # preview() enforces the local minimum even when the demo venue permits less.
+            or amount(item.get("minOrderQty"))>Decimal(str(rule.get("minQty",0)))
+            or any(amount(item.get(field))!=Decimal(str(rule.get(key,0))) for field,key in
+                   (("minOrderAmount","min"),("maxOrderQty","maxQty")))):
+        raise ValueError("模拟现货交易状态或交易规则与本地前向账户不符")
+
+
 def preview(service,run,oid,cap="10"):
     """A capped, independent demonstration. Does not advance or alter the local source account."""
-    d=service.db.read(run)
-    if d["mode"]!="paper" or d.get("archived") or d.get("recovered"):
-        raise ValueError("仅接受未归档、未补算的实时前向模拟账户")
-    if service.verify(run)["revision"]!=d["revision"]:
-        raise Conflict("账户已变动")
+    d=source(service,run)
     st=d["state"]
     o=next((o for o in st["pending"] if o["oid"]==oid),None)
     if (not o or o["emergency"] or st["status"]!="running"
             or st["books"][o["book"]]["status"]!="running" or o["due"]!=o["placed"]):
         raise ValueError("需要当前有效、无延迟、非保护性在途模拟委托")
     sym=o["symbol"]
-    rules=service.market.instruments()
-    if (not 0<=now_ms()-o["placed"]<=15*60_000 or not rules["ts"]
-            or not 0<=now_ms()-rules["ts"]<24*HOUR or rules["rules"][sym]!=d["rules"][sym]
-            or not service.market.summary()[sym]["current"]):
+    if not 0<=now_ms()-o["placed"]<=15*60_000 or not current(service,d):
         raise ValueError("委托超过 15 分钟、行情已过期或规则已变更")
     cap=amount(cap,True)
     if cap>MAX_AMOUNT:
@@ -131,7 +183,7 @@ def preview(service,run,oid,cap="10"):
     if qty*limit<Decimal(str(rule["min"])) or qty<Decimal(str(rule.get("minQty",0))):
         raise ValueError("模拟额度低于最小金额或数量")
     key="astrad"+digest([run,oid])[:24]
-    payload=dict(category="SPOT",symbol=sym,side=o["side"],orderType="limit",timeInForce="ioc",
+    payload=dict(category="SPOT",symbol=sym,side=o["side"],orderType="limit",timeInForce="ioc",autoBorrow="no",
                  qty=format(qty,"f"),price=format(limit,"f"),clientOid=key)
     token=digest([run,d["revision"],oid,payload])[:12]
     return dict(run=run,source=oid,revision=d["revision"],payload=payload,confirm=token,
@@ -160,6 +212,8 @@ def validated_details(st,raw):
     if st.get("orderId") and st["orderId"]!=order:
         raise Uncertain("交易所订单编号发生变化")
     status=raw["orderStatus"]
+    if status=="canceled":  # Bitget guide uses this spelling, UTA order-info documents "cancelled".
+        status="cancelled"
     qty=amount(p["qty"],True)
     price=amount(p["price"],True)
     filled=amount(raw["cumExecQty"])
@@ -174,20 +228,35 @@ def validated_details(st,raw):
     return dict(orderId=order,venue=status,filled=format(filled,"f"),value=format(value,"f"))
 
 
-def verify_fills(api,st,observed):
+def add_fees(totals,items):
+    if not isinstance(items,list) or not items:
+        raise Uncertain("手续费数据缺失")
+    for fee in items:
+        coin,units=fee["feeCoin"],str(fee["fee"])
+        if not re.fullmatch("[A-Za-z0-9]{1,16}",coin) or not re.fullmatch(
+                r"-?[0-9]{1,18}(?:\.[0-9]{1,18})?",units):
+            raise Uncertain("手续费币种或金额无效")
+        totals[coin]=totals.get(coin,Decimal(0))+Decimal(units)
+
+
+def verify_fills(api,st,observed,order_fees=None):
     expected=amount(observed["filled"])
     p=st["plan"]["payload"]
     total=value=Decimal(0)
     seen,fees={},{}
     cursor=""
-    for _ in range(12):
-        if total==expected:
+    for page in range(12):
+        if page and total==expected:
             break
         q={"category":"SPOT","orderId":observed["orderId"],"limit":"100"}
         if cursor:
             q["cursor"]=cursor
         data=api.request("GET","trade/fills",q)
-        if not isinstance(data.get("list"),list) or not data["list"]:
+        if not isinstance(data.get("list"),list):
+            raise Uncertain("交易所未返回成交列表")
+        if expected==0 and (data["list"] or data.get("cursor")):
+            raise Uncertain("订单累计成交为零但明细未确认为空")
+        if not data["list"]:
             break
         for row in data["list"]:
             key=identifier(row["execId"])
@@ -208,14 +277,7 @@ def verify_fills(api,st,observed):
                 raise Uncertain("成交金额或限价不符")
             total+=qty
             value+=cost
-            if not isinstance(row.get("feeDetail"),list):
-                raise Uncertain("手续费数据缺失")
-            for fee in row["feeDetail"]:
-                coin,units=fee["feeCoin"],str(fee["fee"])
-                if not re.fullmatch("[A-Za-z0-9]{1,16}",coin) or not re.fullmatch(
-                        r"-?[0-9]{1,18}(?:\.[0-9]{1,18})?",units):
-                    raise Uncertain("手续费币种或金额无效")
-                fees[coin]=fees.get(coin,Decimal(0))+Decimal(units)
+            add_fees(fees,row.get("feeDetail"))
         candidate=data.get("cursor")
         if not candidate or candidate==cursor:
             break
@@ -223,7 +285,24 @@ def verify_fills(api,st,observed):
     if (total!=expected or abs(value-amount(observed["value"]))>Decimal(".0000001")
             or not set(st.get("execIds",[]))<=seen.keys()):
         raise Uncertain("逐笔成交与累计数量、金额不符，暂不确认终态")
-    return {"execIds":sorted(seen),"fees":{k:format(v,"f") for k,v in fees.items()}}
+    # Retain only hashes. Older receipts retained IDs and totals without row hashes.
+    prior=st.get("execHashes",{})
+    if any(seen.get(key)!=fingerprint for key,fingerprint in prior.items()):
+        raise Uncertain("历史成交明细发生变化")
+    legacy=bool(st.get("legacyIdsOnly") or st.get("execIds") and "execHashes" not in st)
+    if legacy and set(st.get("execIds",[]))==seen.keys():
+        if (amount(st["filled"])!=total or abs(amount(st["value"])-value)>Decimal(".0000001")
+                or {k:Decimal(v) for k,v in st["fees"].items()}!=fees):
+            raise Uncertain("历史成交合计与当前明细不符")
+    fee_check="detail_only" if expected else "no_fill"
+    if order_fees is not None and order_fees!=[]:
+        reported={}
+        add_fees(reported,order_fees)
+        if reported!=fees and (expected or any(reported.values())):
+            raise Uncertain("订单汇总手续费与成交明细不符")
+        fee_check="matched" if expected else "no_fill"
+    return dict(execIds=sorted(seen),execHashes=seen,legacyIdsOnly=legacy,feeCheck=fee_check,
+                fees={k:format(v,"f") for k,v in fees.items()})
 
 
 class Rehearsal:
@@ -269,23 +348,38 @@ class Rehearsal:
         with self.db.transaction(True) as db:
             return self._write(db,dict(st,phase=phase,**info))
 
-    def submit(self,run,oid,cap,confirm):
+    def submit(self,run,oid,cap,confirm,*,window=None):
         plan=preview(self.service,run,oid,cap)
         if plan["confirm"]!=confirm:
             raise ValueError("请先核对模拟预览和订单确认码")
         order=plan["payload"]
         key=order["clientOid"]
+        origin=self.db.read(run)
+        if origin["revision"]!=plan["revision"]:
+            raise Conflict("模拟委托已变动")
+        symbol=order["symbol"]
+        check_spot(self.api,symbol,origin["rules"][symbol])
         check_assets(self.api,order)
+        if not current(self.service,origin):
+            raise Conflict("交易所预检期间行情或规则已变动")
         with self.db.transaction(True) as db:
-            source=self.db._read(db,run)
-            if source["revision"]!=plan["revision"] or now_ms()>plan["expires"]:
+            latest=self.db._read(db,run)
+            if latest["revision"]!=plan["revision"] or now_ms()>plan["expires"]:
                 raise Conflict("模拟委托已过期或变动")
+            previous=[]
             for row in db.execute("SELECT DISTINCT client FROM demo_log"):
                 if row["client"]==key:
                     raise Conflict("该委托已登记，禁止重复发送")
                 other=self._read(db,row["client"])
                 if other["phase"] not in TERMINAL:
                     raise Conflict("存在尚未核实的委托，请先查询或撤销")
+                previous.append(other["plan"])
+            if window is not None:
+                # Deduct the entire submitted limit notional, including cancellations. The
+                # budget check and the intent write share BEGIN IMMEDIATE across processes.
+                window.authorize(latest,plan,previous)
+                plan["follow"]=window.tag
+                plan["followUntil"]=window.until
             # Write uncertainty before the first network write. A crash cannot lead to resubmission.
             st=self._write(db,dict(plan=plan,account=self.api.account,phase="unknown"))
         try:
@@ -304,10 +398,17 @@ class Rehearsal:
         try:
             raw=self.api.request("GET","trade/order-info",{"clientOid":key})
             summary=validated_details(st,raw)
-            fills=verify_fills(self.api,st,summary)
+            fills=verify_fills(self.api,st,summary,raw.get("feeDetail"))
+        except Uncertain as exc:
+            return self.record(st,"unknown",feeCheck="unresolved",note=f"{exc}，请保留原编号查询")
         except (ValueError,KeyError,TypeError,OSError,InvalidOperation,AttributeError):
-            return self.record(st,"unknown",note="订单与明细待核实，请保留原编号查询")
-        return self.record(st,summary["venue"],**summary,**fills,note="累计数量和金额已与逐笔成交核对")
+            return self.record(st,"unknown",feeCheck="unresolved",note="订单与明细待核实，请保留原编号查询")
+        note={"matched":"累计数量、金额和分币种手续费已与明细核对",
+              "detail_only":"累计数量和金额已核对。手续费仅有逐笔明细，缺少订单汇总",
+              "no_fill":"累计成交为零，交易所成交列表为空"}[fills["feeCheck"]]
+        if fills["legacyIdsOnly"]:
+            note+="。旧回执仅保留成交编号和合计，无法回查原始逐笔摘要"
+        return self.record(st,summary["venue"],**summary,**fills,note=note)
 
     def cancel(self,key,confirm):
         st=self.read(key)
@@ -353,6 +454,8 @@ def overview(db):
         doc=json.loads(row["body"])
         plan=doc["plan"]
         out.append(dict(id=row["client"],ts=doc["ts"],phase=doc["phase"],source=plan["source"],
+                        run=plan["run"],notional=plan["notional"],follow=bool(plan.get("follow")),
+                        feeCheck=doc.get("feeCheck"),note=doc.get("note"),
                         symbol=plan["payload"]["symbol"],side=plan["payload"]["side"],
                         qty=plan["payload"]["qty"],filled=doc.get("filled"),fees=doc.get("fees",{})))
     return out

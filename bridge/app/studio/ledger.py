@@ -14,6 +14,15 @@ from .execution import proof, money
 from .market import HOUR, encode, digest, now_ms
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS pilot_log(
+    seq INTEGER PRIMARY KEY, kind TEXT NOT NULL, body TEXT NOT NULL, fingerprint TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS pilot_head(
+    id INTEGER PRIMARY KEY CHECK(id=1), seq INTEGER NOT NULL, fingerprint TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS desk_schedule(
+    id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL CHECK(enabled IN (0,1))
+);
 CREATE TABLE IF NOT EXISTS runs(
     id TEXT PRIMARY KEY, mode TEXT NOT NULL, revision INTEGER NOT NULL,
     document TEXT NOT NULL, checksum TEXT NOT NULL, changed INTEGER NOT NULL

@@ -62,13 +62,16 @@ def recorded(db, stamp):
 
 def store_openai(service, body):
     """Only called for locally produced observations. No HTTP endpoint accepts an answer."""
-    data=openai_advisor.hourly(service.market)
+    btc_only=body["method"]==openai_advisor.BTC_METHOD
+    data=openai_advisor.hourly(service.market,btc_only=btc_only)
     stamp=data[BTC][-1].t+HOUR
     key=digest([BTC,stamp])[:20]
     if (body["input"]["hash"]!=digest(data[BTC]) or body["input"]["marketsHash"]!=digest(data)
             or not stamp<=body["created"]<=now_ms() or body["created"]>=stamp+HOUR
             or body["entry"]!=stamp+HOUR or body["target"]!=stamp+25*HOUR
-            or body["method"]!="btc-next-24h-v1" or body["input"]["system"]!=openai_advisor.SYSTEM):
+            or body["method"] not in ("btc-next-24h-v1", openai_advisor.BTC_METHOD)
+            or body["input"]["system"]!=(openai_advisor.BTC_SYSTEM if btc_only else openai_advisor.SYSTEM)
+            or (btc_only and body["answer"]["strategy"] not in openai_advisor.BTC_CHOICES)):
         raise ValueError("模型请求期间行情有变化或已跨小时，跳过本次观察")
     with service.db.transaction(True) as db:
         if stamp!=boundary() or now_ms()//HOUR*HOUR!=stamp:
@@ -80,20 +83,22 @@ def store_openai(service, body):
     return key
 
 
-async def observe_openai(service, hub):
+async def observe_openai(service, hub, *, btc_only=False):
     stamp=boundary()
     if now_ms()//HOUR*HOUR!=stamp or recorded(service.db,stamp):
         raise ValueError("正在等待新收盘，或本小时已有观察")
-    bars=await asyncio.to_thread(openai_advisor.hourly,service.market)
-    # Fresh quotes are supplementary. Never turn a missing quote into an invented last trade.
-    for i in range(13):
-        quotes={s:hub.snapshot(s) for s in SYMBOLS}
-        if all(q["status"] in ("ok","disabled") for q in quotes.values()) or i==12:
-            break
-        await asyncio.sleep(.4)
+    bars=await asyncio.to_thread(openai_advisor.hourly,service.market,btc_only=btc_only)
+    quotes=None
+    if not btc_only:
+        # Fresh quotes are supplementary. BTC guard uses closed prices exclusively.
+        for i in range(13):
+            quotes={s:hub.snapshot(s) for s in SYMBOLS}
+            if all(q["status"] in ("ok","disabled") for q in quotes.values()) or i==12:
+                break
+            await asyncio.sleep(.4)
     if stamp!=boundary() or now_ms()//HOUR*HOUR!=stamp or recorded(service.db,stamp):
         raise ValueError("观察窗口已变化，请等待新收盘")
-    result=await openai_advisor.classify(bars,quotes)
+    result=await openai_advisor.classify(bars,quotes,btc_only=btc_only)
     return await asyncio.to_thread(store_openai,service,result)
 
 
@@ -145,13 +150,18 @@ def score(service):
                 d,checksum,_=_read(record)
             except IntegrityError:
                 continue
-            if d["target"]>boundary() or d["method"]!="btc-next-24h-v1":
+            btc_only=d["method"]==openai_advisor.BTC_METHOD
+            if d["target"]>boundary() or d["method"] not in ("btc-next-24h-v1", openai_advisor.BTC_METHOD):
                 continue
-            history=[rows.get(t) for t in range(record["ts"]-200*HOUR,record["ts"],HOUR)]
+            count=openai_advisor.BTC_BARS if btc_only else 200
+            history=[rows.get(t) for t in range(record["ts"]-count*HOUR,record["ts"],HOUR)]
             future=[rows.get(t) for t in range(d["entry"],d["target"],HOUR)]
             if digest(history)!=d["input"]["hash"] or len(future)!=24 or None in future:
                 continue
-            if "marketsHash" in d["input"]:
+            if btc_only:
+                if digest({BTC:history})!=d["input"].get("marketsHash"):
+                    continue
+            elif "marketsHash" in d["input"]:
                 try:
                     inputs=service.market.data(SYMBOLS,1,start=record["ts"]-200*HOUR,end=record["ts"])
                 except (ValueError,OSError):

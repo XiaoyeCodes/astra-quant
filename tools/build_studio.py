@@ -34,6 +34,8 @@ WHEELS={
     "websockets-16.0-py3-none-any.whl": "1637db62fad1dc833276dded54215f2c7fa46912301a24bd94d45d46a011ceec"
 }
 SOURCE=[
+    "web/js/pilot.js","web/css/pilot.css",
+    "tools/studio_guard.py","start-guard.bat","stop-guard.bat","web/js/automation.js","web/css/automation.css",
     "start-studio.bat","stop-studio.bat","install-studio.bat","tools/studio.py",
     "tools/studio_demo.py","tools/studio_validate.py","tools/studio_forward.py","tools/studio_load.py","tools/studio_soak.py",
     "tools/studio_verify_forward.py","tools/studio_matrix.py","tools/studio_accounting.py",
@@ -46,11 +48,12 @@ SOURCE=[
     "web/fonts/JetBrainsMono-wght.ttf","web/fonts/OFL-InstrumentSerif.txt","web/fonts/OFL-JetBrainsMono.txt",
     *("bridge/app/"+s+".py" for s in ("__init__","config","llm","regime","security")),
     *("bridge/app/studio/"+s+".py" for s in ("__init__","advisory","api","backup","demo","engine",
+                                             "automation","btc_guard","discovery","demo_follow","pilot","pilot_fill","pilot_model",
                                              "depth","execution","instance","intrabar","ledger","market","matrix","metrics",
                                              "openai_advisor","quotes","replay","research","service","strategies")),
 ]
-DOCS=["docs/ARCHITECTURE_V2.md","docs/STUDIO.md","docs/VALIDATION_V2.md","docs/STUDIO_PROMPT.md",
-      "docs/LIVE_CHECKLIST.md"]
+DOCS=["docs/ARCHITECTURE_V2.md","docs/STUDIO.md","docs/PILOT.md","docs/VALIDATION_V2.md","docs/STUDIO_PROMPT.md",
+      "docs/LIVE_CHECKLIST.md","docs/AUTOMATION.md","docs/DISCOVERY.md","docs/DEMO.md","docs/GUARD.md"]
 
 
 def checksum(path):
@@ -147,10 +150,13 @@ def build(a):
         stamp=datetime.fromtimestamp(history["end"]/1000,timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         anchor=datetime.fromtimestamp(history["studyEnd"]/1000,timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         (root/"快速开始.txt").write_text(
-            "ASTRA 星枢 2.0.3  /  科幻驾驶舱  /  Windows x64\r\n\r\n"
+            "ASTRA 星枢 2.1.0  /  自动化工作台  /  Windows x64\r\n\r\n"
             "请把整个压缩包解压到可写目录，再双击 start-studio.bat。\r\n"
             "浏览器会打开本机地址，默认端口 8090。如端口已占用，请查看启动窗口中的实际地址。\r\n"
             "退出请双击 stop-studio.bat。关闭浏览器不会停止服务。\r\n\r\n"
+            "持续模拟请使用 start-guard.bat，退出使用 stop-guard.bat。不要同时启动两个版本。\r\n"
+            "在自动化页同步行情、创建前向账户、开启每日研究。默认无付费模型调用。\r\n"
+            "完整设置、过夜运行和风险限制请看 docs/AUTOMATION.md。\r\n\r\n"
             "市场总览默认打开时间光环，可切换全息 K 线台或右上角的常规视图。\r\n"
             "联网时现价每秒刷新，UTC 时间来自交易所。对齐账本时固定显示历史收盘价。\r\n"
             "支持拖动、点击后滚轮缩放、双击复位。1 分钟视图需要联网，仅展示公开行情。\r\n"
@@ -173,7 +179,7 @@ def build(a):
             if name.endswith((".log",".env",".pyc")) or "__pycache__" in name:
                 raise ValueError("不允许的发行内容 "+name)
             paths[name]=checksum(f)
-        manifest=dict(created=now_ms(),platform="Windows x64",ui="2.0.3",engine=ENGINE,runtime=PYTHON,wheels=WHEELS,history=history,files=paths)
+        manifest=dict(created=now_ms(),platform="Windows x64",ui="2.1.0",engine=ENGINE,runtime=PYTHON,wheels=WHEELS,history=history,files=paths)
         atomic(root/"manifest.json",manifest)
         release=Path(tmp)/"studio.zip"
         with ZipFile(release,"x",ZIP_DEFLATED,compresslevel=6) as z:

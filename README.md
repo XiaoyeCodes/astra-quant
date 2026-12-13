@@ -1,5 +1,13 @@
 # ASTRA 星枢 · 本地量化工作台
 
+在 [AI 交易](http://127.0.0.1:8090/#pilot) 可以单独启动 BTC 现货自主模拟。模型决定风格、买卖和目标仓位，本机用最新公开盘口模拟成交。使用独立 10,000 虚拟 USDT，模型按 API 用量计费。[运行与核验](docs/PILOT.md)
+
+## 2.1.0 自动化
+
+Windows 双击 `start-guard.bat` 后进入[自动化工作台](http://127.0.0.1:8090/#auto)，端口以启动窗口为准。关闭守护请用 `stop-guard.bat`。前向模拟、每天 10 点的本地研究和限期 GPT 提案各自独立。全新安装默认均关闭。网页只使用虚拟资金，任何筛选结果都不会自动上线。
+
+[运行说明与调研依据](docs/AUTOMATION.md) · [筛选方法](docs/DISCOVERY.md) · [重启和告警](docs/GUARD.md) · [Bitget Demo](docs/DEMO.md)
+
 ## 2.0.3 快速启动
 
 **Windows 请双击 `start-studio.bat`**。默认打开 [127.0.0.1:8090](http://127.0.0.1:8090/)，端口被占用时查看启动窗口。退出用 `stop-studio.bat`。便携版解压后可离线查看公开历史与三个示例报告。源码版建议先用 `install-studio.bat` 创建环境，自行克隆的空目录需要先同步行情。

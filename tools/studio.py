@@ -122,6 +122,8 @@ def serve(root,args):
     url=f"http://127.0.0.1:{args.port}/"
     key=runtime.instance
     info=dict(id=key,pid=os.getpid(),url=url,port=args.port,engine=ENGINE,started=now_ms())
+    if re.fullmatch(r"[a-f0-9]{32}",os.getenv("ASTRA_GUARD_ID","")):
+        info["guard"]=os.environ["ASTRA_GUARD_ID"]
     mark=owner(root).with_name(f"stop-{key}.flag")
     server=uvicorn.Server(uvicorn.Config(app,host="127.0.0.1",port=args.port,workers=1,
                            proxy_headers=False,access_log=False,log_level="warning"))

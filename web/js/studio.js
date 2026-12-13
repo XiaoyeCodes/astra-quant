@@ -21,7 +21,9 @@
   const color = v => v>0?'up':v<0?'down':'';
   const date = (t,n=16) => Number.isFinite(t) ? new Date(t).toISOString().slice(0,n).replace('T',' ') : '—';
   const sym = s => esc(s?.replace('USDT','') || '—');
-  const strategy = id => esc(state.catalog[id]?.label || (id==='idle'?'观望':id||'组合'));
+  const strategySpec = id => id==='btcguard'?state.btcGuard?.spec:state.catalog[id];
+  const strategy = id => esc(strategySpec(id)?.label || (id==='idle'?'观望':id||'组合'));
+  const isGuard = c => c.books.some(b=>b.id==='btcguard');
   const action = (key,label,cls='',attrs='') => `<button type="button" class="${cls}" data-action="${key}" ${attrs}>${label}</button>`;
   const pill = (v,cls='') => `<span class="pill ${cls}">${esc(v)}</span>`;
   const heading = (name,other='') => `<div class="row heading"><h2>${name}</h2>${other}</div>`;
@@ -34,7 +36,7 @@
   const dl = items => `<dl>${items.map(([k,v])=>`<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>`;
   const route = () => {
     const [name, id] = location.hash.slice(1).split('/');
-    return [ ['market','lab','matrix','risk','books','ai','report'].includes(name)?name:'market', /^[a-zA-Z0-9_-]{1,28}$/.test(id)?id:null ];
+    return [ ['market','pilot','auto','lab','matrix','risk','books','ai','report'].includes(name)?name:'market', /^[a-zA-Z0-9_-]{1,28}$/.test(id)?id:null ];
   };
   function toast(msg,err=false,hold=false) {
     const el=$('#notice'); clearTimeout(toastTimer);
@@ -177,9 +179,10 @@
       <div class="history">${state.reports.map(r=>`<a href="#report/${r.id}" class="entry ${id===r.id?'active':''}"><strong>${esc(r.title)}</strong><small>${date(r.created)} UTC　↗</small></a>`).join('')||'<p class="entry subtle">完成研究后可在此查看。</p>'}</div></section>`;
   }
   function blankDraft(id) {
-    const config=structuredClone(state.defaults);
+    const guarded=id==='btcguard' && state.btcGuard?.defaults;
+    const config=structuredClone(guarded||state.defaults);
     if(id && Object.hasOwn(state.catalog,id)) config.books=[{id,symbol,window:state.catalog[id].window,weight:60}];
-    const data=Object.values(state.market);
+    const data=guarded?[state.market.BTCUSDT]:Object.values(state.market);
     const end=Math.min(...data.map(d=>d.end||0)), first=Math.max(...data.map(d=>d.start||0));
     const start=end-first>=200*24*hour?end-180*24*hour:null;
     return {config,name:'',stress:false,start,end:null};
@@ -295,13 +298,13 @@
   }
   function lab(id) {
     if(!draft || (id && id!==draft.preset)) draft={...blankDraft(id),preset:id};
-    const c=draft.config;
-    const choices=[...new Set([...c.symbols,...Object.keys(state.market)])];
-    const priority=[...new Set([...c.books.map(b=>b.id),...Object.keys(state.catalog)])];
-    const rows=priority.map(k=>[k,state.catalog[k]]);
+    const c=draft.config, guarded=isGuard(c);
+    const choices=guarded?['BTCUSDT']:[...new Set([...c.symbols,...Object.keys(state.market)])];
+    const priority=guarded?['btcguard']:[...new Set([...c.books.map(b=>b.id),...Object.keys(state.catalog)])];
+    const rows=priority.map(k=>[k,strategySpec(k)]);
     const when=t=>t?date(t).replace(' ','T'):'';
     page.innerHTML=hero('02　/　RESEARCH','策略研究','按已收盘 K 线决策，最快在下一根开盘模拟成交。所有账户仅使用独立的模拟资金。',
-      '<a href="#matrix" class="btn">跨周期对照</a>'+action('reset','恢复默认','quiet')+(state.reports.length?`<a href="#report/${state.reports[0].id}" class="btn">最近报告 ↗</a>`:''))+
+      '<a href="#matrix" class="btn">跨周期对照</a>'+action('reset','恢复默认','quiet')+(state.reports.length?`<a href="#report/${state.reports[0].id}" class="btn">最近报告 ↗</a>`:''))+pilotDesk.link(state.pilotSummary)+
     `<form class="layout" id="builder" autocomplete="off">
       <div class="stack">
         <section class="panel">
@@ -309,11 +312,11 @@
           <div class="form-grid">
             ${field('name','研究或账户名称',draft.name,'type="text" placeholder="可选，最多 48 字" maxlength="48"')}
             ${inputN('capital',c.capital,['起始资金 USDT',100,10000000])}
-            <label class="field">K 线周期<select name="hours">${[1,4,24].map(h=>option(h,h===24?'日线':h+' 小时',c.hours)).join('')}</select></label>
+            <label class="field">K 线周期<select name="hours" ${guarded?'disabled':''}>${[1,4,24].map(h=>option(h,h===24?'日线':h+' 小时',c.hours)).join('')}</select></label>
           </div>
           <hr class="sep">
-          <div class="between"><div><h3>交易标的</h3><p class="sub">以所选交易对共同覆盖的时间段为准。</p></div>
-            <div class="actions">${choices.map(s=>`<label class="check sym"><input type="checkbox" name="symbols" value="${s}" ${c.symbols.includes(s)?'checked':''}>${sym(s)}</label>`).join('')}</div>
+          <div class="between"><div><h3>交易标的</h3><p class="sub">${guarded?'专属策略固定为 BTC/USDT 现货，按小时收盘决策。':'以所选交易对共同覆盖的时间段为准。'}</p></div>
+            <div class="actions">${choices.map(s=>`<label class="check sym"><input type="checkbox" name="symbols" value="${s}" ${c.symbols.includes(s)?'checked':''} ${guarded?'disabled':''}>${sym(s)}</label>`).join('')}</div>
           </div>
           <hr class="sep">
           <div class="between heading"><h3>回测与回放区间 <small>UTC · 结束时点不含在内</small></h3>
@@ -325,13 +328,13 @@
         </section>
         <section class="panel">
           ${heading('策略与资金分配','<small>每种策略一份独立账本</small>')}
-          <p class="sub">同一时刻的策略按下方顺序提出调仓目标，共用组合仓位上限。</p>
+          <p class="sub">${guarded?esc(rows[0][1].thesis):'同一时刻的策略按下方顺序提出调仓目标，共用组合仓位上限。'}</p>
           ${rows.map(([k,item])=>{
             const b=c.books.find(x=>x.id===k);
             const single=multi(k)?'<label class="field">标的<select disabled><option>全选标的</option></select></label>':
-              `<label class="field">标的<select name="s_${k}">${Object.keys(state.market).map(s=>option(s,s.replace('USDT',''),b?.symbol||c.symbols[0])).join('')}</select></label>`;
+              `<label class="field">标的<select name="s_${k}">${(guarded?choices:Object.keys(state.market)).map(s=>option(s,s.replace('USDT',''),b?.symbol||c.symbols[0])).join('')}</select></label>`;
             return `<div class="strategy" data-book="${k}">
-              <div><label class="check"><input type="checkbox" name="book" value="${k}" ${b?'checked':''}>${esc(item.label)}</label>
+              <div><label class="check"><input type="checkbox" name="book" value="${k}" ${b?'checked':''} ${guarded?'disabled':''}>${esc(item.label)}</label>
                 <details class="plain"><summary>规则与局限</summary><p>${esc(item.rules)}</p><p class="warn">${esc(item.risk)}</p></details></div>
               ${single}${inputN('w_'+k,b?.weight??20,['本金占比 %',1,100])}${inputN('n_'+k,b?.window??item.window,['观察期 / 根',12,720,1])}</div>`;
           }).join('')}
@@ -382,10 +385,15 @@
     if(!form) return;
     const el=form.elements;
     const symbols=$$('input[name="symbols"]:checked').map(i=>i.value);
-    const c={symbols,books:[]};
+    const guarded=isGuard(draft.config);
+    const c=guarded?structuredClone(draft.config):{symbols,books:[]};
     for(const row of $$('.strategy')) {
       const k=row.dataset.book, check=row.querySelector('input[type=checkbox]');
       const selector=el['s_'+k];
+      if(guarded) {
+        selector.disabled=el['w_'+k].disabled=el['n_'+k].disabled=true;
+        continue;
+      }
       if(selector) {
         for(const option of selector.options) option.disabled=!symbols.includes(option.value);
         if(!symbols.includes(selector.value)) selector.value=symbols[0]||'';
@@ -402,7 +410,7 @@
     Object.assign(draft,{config:c,name:el.namedItem('name').value,stress:el.stress.checked,start:endpoint('start'),end:endpoint('end')});
     const step=c.hours*hour, data=symbols.map(s=>state.market[s]);
     const available=data.length && data.every(d=>d.count);
-    const maxN=Math.max(0,...c.books.map(b=>b.window));
+    const maxN=guarded?720:Math.max(0,...c.books.map(b=>b.window));
     const after=available?(Math.ceil(Math.max(...data.map(d=>d.start))/step)+maxN)*step:0;
     const until=available?Math.floor(Math.min(...data.map(d=>d.end))/step)*step:0;
     const range=(draft.start??after)>=after && (draft.end??until)<=until && (draft.start??after)<(draft.end??until) &&
@@ -433,7 +441,7 @@
       const plan=await api('read-plan',raw);
       if(current!==$('#builder')) return;
       const c=plan.config;
-      const summary=c.books.map(b=>state.catalog[b.id].label+' '+num(b.weight,1)+'%').join('、');
+      const summary=c.books.map(b=>strategySpec(b.id).label+' '+num(b.weight,1)+'%').join('、');
       const range=(plan.start?date(plan.start):'自动预热')+' — '+(plan.end?date(plan.end):'最新收盘');
       if(!await confirmAction('替换此页的研究设置？',
         (plan.name||'未命名')+'　'+num(c.capital)+' USDT，'+c.hours+' 小时线。'+summary+'。'+range+' UTC。'+
@@ -819,8 +827,34 @@
       ${state.notes.length?table(['UTC','类别','账户','记录'],state.notes.map(n=>`<tr><td>${date(n.ts)}</td><td>${pill(events[n.kind]||n.kind,colors[n.kind])}</td><td>${esc(n.run||'系统')}</td><td class="wrap">${esc(n.body)}</td></tr>`),'log'):'<p class="subtle">暂时没有系统事件。</p>'}
       </section>`;
   }
+  function guardPanel(d) {
+    const g=state.btcGuard, b=d.state.books.btcguard;
+    if(!g || !b || d.mode!=='paper' || d.archived) return '';
+    const cfg=d.config.books.find(x=>x.id===g.id);
+    const signal=cfg.window===g.spec.window?g.signal:null;
+    const active=g.active && state.auto && state.aiEnabled && state.aiWindow;
+    const ai=!g.active?'专属模式未开启':!state.aiEnabled?'AI 未配置':active?
+      '自动研判至 '+date(active.through+8*hour).slice(5)+' 北京时间':'自动研判已关闭';
+    const held=Boolean(b.positions.BTCUSDT);
+    const paused=d.state.status!=='running'||b.status!=='running'||d.issue;
+    const status=paused?'暂停新增仓位':!signal?'等待数据':!state.auto?'手动推进':
+      held?(signal.exit?'触发退出条件':signal.tier<b.target?.BTCUSDT?'触发降仓条件':'维持持仓'):
+      signal.entry?'满足入场条件':'等待入场条件';
+    const header=heading(strategy(g.id),pill(status,paused||!signal?'warn':'blue'));
+    return `<section class="panel">${header}
+      ${signal?`<div class="stats">
+        ${stat('EMA 240 小时',num(signal.fastEMA),'慢线 EMA 480　'+num(signal.slowEMA))}
+        ${stat('入场上轨 · '+cfg.window+' 小时',num(signal.priorHigh),'退出下轨 72 小时　'+num(signal.priorLow))}
+        ${stat('年化波动率',num(signal.annualVolPct)+'%','近 168 小时 · 策略资金档位 '+pct(signal.tier,false,0))}
+        ${stat('BTC 收盘 · USDT',num(signal.close),date(signal.asOf+8*hour)+' 北京时间')}
+      </div><p class="sub">快线须高于慢线 0.5% 以上，收盘同时突破快线与入场上轨，且波动档位大于零。策略预算占本金 ${num(cfg.weight,1)}%，持仓期间只减不加。</p>`:
+      `<p class="sub">${cfg.window===g.spec.window?'等待 721 根连续且最新的 BTC 小时线。':'此账户使用自定义通道，实际判断见策略分账。'}</p>`}
+      <div class="row"><small>GPT 提出初始规则，模拟引擎执行。后续 AI 研判独立记录。　${ai}</small><a href="#ai">查看研判 ↗</a></div>
+    </section>`;
+  }
   async function accountView(id,risk,gen) {
-    const selected=id?state.runs.find(x=>x.id===id):(state.runs.find(x=>!x.archived)||state.runs[0]);
+    const preferred=state.btcGuard?.active?state.btcGuard.runId:null;
+    const selected=id?state.runs.find(x=>x.id===id):(state.runs.find(x=>x.id===preferred)||state.runs.find(x=>!x.archived)||state.runs[0]);
     let d, error;
     if(selected) {
       try { d=await api('account?id='+selected.id); }
@@ -834,9 +868,9 @@
     }
     const title=risk?hero('04　/　RISK & AUDIT','风险与日志','核对保护线、账户事件和本地备份。暂停或重启不会重置风险起点。',action('refresh','刷新')):
       hero('03　/　SIMULATION','模拟账户','历史回放与前向模拟各自保存进度，账户之间不共享资金。',(d?`<a class="btn" href="#cockpit/account/${d.id}">驾驶舱 ↗</a>`:'')+action('refresh','刷新')+'<a class="btn primary" href="#lab">＋　新建账户</a>');
-    const content=d?versionNote(d)+controls(d,selected,risk)+(risk?observationRecord(d)+riskPanel(d):overview(d)+allocation(d))+books(d)+publicBook(d)+journal(d)+manifest(d):
+    const content=d?versionNote(d)+controls(d,selected,risk)+(risk?observationRecord(d)+riskPanel(d):guardPanel(d)+overview(d)+allocation(d))+books(d)+publicBook(d)+journal(d)+manifest(d):
       empty(error?'无法打开该账户':'创建第一份模拟账户',error||'到策略研究页选择交易对与策略，再选择历史回放或前向模拟。','<a class="btn" href="#lab">前往研究页 →</a>','panel');
-    page.innerHTML=title+`<div class="layout rail"><aside class="stack">${accounts(selected?.id,risk)}
+    page.innerHTML=title+(risk?'':pilotDesk.link(state.pilotSummary))+`<div class="layout rail"><aside class="stack">${accounts(selected?.id,risk)}
       <div class="note">${risk?'风险按每根开盘与收盘检查，K 线内部的价格路径不可见。停止后请核实持仓与未完成委托。':'历史回放由你手动推进。前向模拟需保持本地服务运行。断线跨过多个收盘时，须人工确认补算。'}</div></aside>
       <div class="stack">${risk?health():''}${content}</div></div>`;
     if(d&&!risk) plots.display(d.curve,true,d.config.capital);
@@ -865,13 +899,14 @@
         <div class="regime"><b class="${colors[a.regime]||''}">${esc(regimes[a.regime]||a.label)}</b><span>模型自评 ${pct(a.confidence,false,0)}</span></div>
         <p>适配策略　<strong>${strategy(a.strategy)}</strong></p>
         <p class="sub">${esc(a.fit||'')}</p>
-        ${a.strategy!=='idle'&&Object.hasOwn(state.catalog,a.strategy)?`<a href="#lab/${esc(a.strategy)}">查看策略参数 →</a>`:''}
+        ${a.strategy!=='idle'&&strategySpec(a.strategy)?`<a href="#lab/${esc(a.strategy)}">查看策略参数 →</a>`:''}
       </div><div class="ai-reasons">
         ${(a.reasons||[]).map(v=>`<p>${esc(v)}</p>`).join('')}
         ${a.invalidation?`<p class="warn">需重新评估　${esc(a.invalidation)}</p>`:''}
       </div></div>
       <div class="badges ai-tags">${snapshots.map(([k,v])=>`<span class="pill">${sym(k)}　${num(v.last)}　${pct(v.sinceClosePct/100,true,3)}</span>`).join('')}</div>
       <p class="sub">依据 ${beijing(latest.ts)} 收盘数据${snapshots.length?'及盘中公开报价。上方涨跌相对该小时收盘。':'。'} 模型自评不等于胜率。策略建议不改变仓位。</p>`:
+        state.btcGuard?.active?'<p class="sub">仅用 BTC 已收盘小时线评估专属策略或观望，记录依据与失效条件。</p>':
         '<p class="sub">根据三种现货行情，在五种策略与观望中选择研究候选，记录依据与失效条件。</p>'}
       ${gpt?`<div class="auto-ai"><div><h3>逐小时研判　${pill(schedule?'运行中':'已关闭',schedule?'up':'')}</h3>
         <p class="sub">每个整点收盘后至多请求一次，按 API 用量计费。到期或工作台重启即停止。</p></div>${control}</div>`:''}
@@ -881,10 +916,13 @@
     const a=state.advice, r=state.radar;
     const gpt=state.aiProvider==='openai',job=state.jobs.filter(j=>j.kind==='observe').at(-1);
     const recorded=r?.current&&a.recent.some(x=>x.ts===r.asOf);
-    const ready=r?.current&&(!gpt||Object.values(state.market).every(m=>m.current&&m.count>=200));
-    page.innerHTML=hero('05　/　OBSERVATIONS','AI 观察',(gpt?'参考 BTC、ETH、SOL，判断 BTC 趋势与策略适配性。':'观察 BTC/USDT。')+'模型没有下单、改仓或修改风控的权限。',
-      action('observe',recorded?'本小时已记录':job?.state==='running'?'研判中…':'记录本小时判断','primary',recorded||job?.state==='running'||!state.aiEnabled||!ready?'disabled':''))+
-      `<div class="stack">${gpt&&state.aiEnabled&&!ready?'<p class="note">单次研判需要 BTC、ETH、SOL 各 200 根最新的完整小时线。请点击上方「同步行情」更新数据。逐小时研判开启后会自动同步。</p>':''}
+    const guard=state.btcGuard?.active?state.btcGuard:null;
+    const ready=r?.current&&(!gpt||(guard?Boolean(guard.signal):Object.values(state.market).every(m=>m.current&&m.count>=200)));
+    const caption=guard?'BTC 专属模式 · 只分析 BTC/USDT 已收盘行情，评估趋势与波动控制策略。':gpt?'参考 BTC、ETH、SOL，判断 BTC 趋势与策略适配性。':'观察 BTC/USDT。';
+    page.innerHTML=hero('05　/　OBSERVATIONS','AI 观察',caption+'本页研判只作记录，不操作持仓。',
+      (guard?.runId?`<a class="btn" href="#books/${encodeURIComponent(guard.runId)}">BTC 模拟账户 ↗</a>`:'')+
+      action('observe',recorded?'本小时已记录':job?.state==='running'?'研判中…':'记录本小时判断','primary',recorded||job?.state==='running'||!state.aiEnabled||!ready?'disabled':''))+pilotDesk.link(state.pilotSummary)+
+      `<div class="stack">${gpt&&state.aiEnabled&&!ready?`<p class="note">单次研判需要 ${guard?'BTC 的 721 根':'BTC、ETH、SOL 各 200 根'}最新连续小时线。请点击上方「同步行情」更新数据。逐小时研判开启后会自动同步。</p>`:''}
         ${modelPanel(gpt,job)}<div class="dash"><section class="panel">
         ${heading('观察表现',pill(state.aiEnabled?state.model:'模型未启用',state.aiEnabled?'up':''))}
         ${a.invalid?`<p class="alert bad">${a.invalid} 条观察记录校验未通过，已从统计中隔离。请核对备份。</p>`:''}
@@ -907,21 +945,29 @@
   }
   async function refresh(quiet=false) {
     const gen=++generation, [name,id]=route(), nextKey=location.hash;
+    if(name!=='pilot') pilotDesk.hide();
     if(name!=='market') quotes.watch('');
     if(name!=='market' || nextKey==='#plain') window.StudioDeck?.hide();
     const previous=state, next=await api('status');
     if(gen!==generation) return;
     state=next; lastRefresh=Date.now(); status();
     if(quiet && pageKey===nextKey) {
+      if(name==='pilot') return;
+      if(previous?.pilotSummary?.status!==next.pilotSummary?.status) {
+        const entry=page.querySelector('.pilot-link');
+        if(entry) entry.outerHTML=pilotDesk.link(next.pilotSummary);
+      }
       if(name==='lab') recalculate();
       const changed=JSON.stringify(previous?.market)!==JSON.stringify(next.market);
       const current=account && state.runs.find(r=>r.id===account.id);
-      const redraw=(name==='market' && (changed || JSON.stringify(previous?.runs)!==JSON.stringify(next.runs) ||
-        JSON.stringify(previous?.reports)!==JSON.stringify(next.reports))) || (name==='ai' && (changed || previous?.advice.scored!==next.advice.scored
+      const guardChange=JSON.stringify(previous?.btcGuard)!==JSON.stringify(next.btcGuard);
+      const redraw=name==='auto' || (name==='market' && (changed || JSON.stringify(previous?.runs)!==JSON.stringify(next.runs) ||
+        JSON.stringify(previous?.reports)!==JSON.stringify(next.reports))) || (name==='ai' && (guardChange || changed || previous?.advice.scored!==next.advice.scored
           ||previous?.advice.recent[0]?.id!==next.advice.recent[0]?.id||previous?.aiWindow?.next!==next.aiWindow?.next
           ||previous?.aiWindow?.through!==next.aiWindow?.through||previous?.aiProvider!==next.aiProvider
           ||previous?.aiEnabled!==next.aiEnabled||JSON.stringify(previous?.jobs)!==JSON.stringify(next.jobs)))
         || (name==='books' && (current?.revision!==account?.revision || current?.issue!==account?.issue ||
+          (account?.state.books.btcguard && (guardChange||previous?.aiEnabled!==next.aiEnabled||previous?.aiWindow?.through!==next.aiWindow?.through)) ||
           previous?.runs.length!==next.runs.length || (account?.mode==='paper' && (changed||previous?.lastDepth!==next.lastDepth))))
         || (name==='risk' && (changed || current?.revision!==account?.revision || current?.issue!==account?.issue ||
           previous?.notes[0]?.id!==next.notes[0]?.id || previous?.error!==next.error || previous?.lastDepth!==next.lastDepth));
@@ -936,6 +982,11 @@
     plots.clear(); account=null; report=null; measured=null; repriced=null;
     if(diff) { page.innerHTML=empty('正在读取…',''); window.scrollTo(0,0); }
     if(name==='market') await marketView(gen);
+    else if(name==='pilot') await pilotDesk.open();
+    else if(name==='auto') {
+      const result=await api('automation'+(id?'?id='+id:''));
+      if(gen===generation) autoDesk.render(state,result);
+    }
     else if(name==='lab') lab(id);
     else if(name==='matrix') matrixView();
     else if(name==='ai') observation();
@@ -950,7 +1001,7 @@
     $('#feed').innerHTML='<span class="warn">当前请求未成功，请检查服务和数据状态。</span>'+action('refresh','刷新','compact quiet');
   }
   async function control(button,key) {
-    const d=account, book=button.dataset.book, label=book?state.catalog[book].label:d.name;
+    const d=account, book=button.dataset.book, label=book?strategySpec(book).label:d.name;
     const asks={
       halt:['停止「'+label+'」并尝试退出？','撤销未成交委托，为已有持仓提交模拟退出单。回放需继续推进，前向模拟需等待后续收盘。停止后不可恢复。',true],
       pause:['暂停「'+label+'」？','撤销未成交买单并暂停新增风险。持仓继续计价，已有卖单和风控仍会执行。'],
@@ -966,8 +1017,15 @@
     await refresh();
     toast(result.steps===undefined?'账户操作已记录':'已推进 '+result.steps+' 根');
   }
+  const pilotDesk=window.PilotDesk({page,esc,num,pct,color,date,hour,action,pill,heading,hero,stat,
+    table,ncell,dl,api,toast,confirmAction,visible:()=>route()[0]==='pilot',busy:()=>busy});
+  const autoDesk=window.AutomationDesk({page,esc,num,pct,color,date,hour,action,pill,heading,hero,stat,
+    table,ncell,gain,dl,statuses,api,task,toast,confirmAction,refresh,
+    load:value=>{draft=value;location.hash='lab';}});
   async function execute(button) {
     const key=button.dataset.action;
+    if(key.startsWith('pilot-')) {await pilotDesk.execute(button);return;}
+    if(key.startsWith('desk-')) {await autoDesk.execute(button);return;}
     if(key==='refresh') { await refresh(); toast('已刷新'); return; }
     if(key==='symbol'||key==='time') {
       await selectMarket(button.dataset.symbol||symbol,Number(button.dataset.hours)); return;
@@ -1094,12 +1152,13 @@
     }
     if(key==='aiStart'||key==='aiStop') {
       const hours=key==='aiStop'?0:Number($('#aiHours').value);
-      if(hours&&!await confirmAction('开启 GPT 自动研判？',`接下来 ${hours} 个整点收盘后，最多调用 ${hours} 次 GPT-6.3 Astra。只发送三个交易对的公开行情摘要、指标和策略说明，产生 OpenAI API 费用。模型无交易权限。`))return;
+      const scope=state.btcGuard?.active?'BTC 已收盘的':'三个交易对的';
+      if(hours&&!await confirmAction('开启 GPT 自动研判？',`接下来 ${hours} 个整点收盘后，最多调用 ${hours} 次 GPT-6.3 Astra。只发送${scope}公开行情摘要、指标和策略说明，产生 OpenAI API 费用。模型无交易权限。`))return;
       await api('observe-window',{hours,confirm:'按小时发送公开行情'});
       await refresh();toast(hours?'自动研判已开启':'自动研判已停止，已发出的请求可能仍会完成');return;
     }
     if(key==='observe') {
-      const scope=state.aiProvider==='openai'?'BTC、ETH、SOL':'BTC';
+      const scope=state.aiProvider==='openai'&&!state.btcGuard?.active?'BTC、ETH、SOL':'BTC';
       if(!await confirmAction('发送公开行情给模型？',`将向已配置的模型服务发送 ${scope} 公开行情摘要、指标与策略描述，可能发生模型调用费用。不会发送账户或持仓。`)) return;
       await task('observe',{confirm:'发送公开行情'},'正在记录观察'); await refresh(); toast('已记录，待后续行情评分'); return;
     }

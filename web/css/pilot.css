@@ -1,0 +1,67 @@
+/* AI trading uses a separate local ledger from the research books. */
+#nav a[href="#pilot"]{color:var(--mint)}
+@media(min-width:961px) and (max-width:1130px){
+  .mast{gap:12px}.mast nav{gap:13px}.mast .tools{gap:9px}.mast .tools .mode{display:none}
+}
+@media(min-width:1131px) and (max-width:1320px){
+  .mast{gap:24px}.mast nav{gap:19px}.mast .tools{gap:12px}
+}
+.pilot-link{display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap;padding:12px 16px;
+  border:1px solid #284a4e;border-radius:8px;background:linear-gradient(100deg,#102a30,#101c29);margin-bottom:var(--gap)}
+.pilot-link:hover{border-color:var(--mint)}
+.pilot-link>span:not(.pill){font-size:13px;color:var(--secondary)}
+.pilot-link>b{margin-left:auto;font-size:13px;font-weight:500}
+.pilot-stack{grid-template-columns:minmax(0,1fr)}
+.pilot-stack .panel{overflow-wrap:anywhere}
+.pilot-stack .row{flex-wrap:wrap;gap:10px}
+.pilot-main{display:grid;gap:var(--gap);grid-template-columns:minmax(0,1.8fr) minmax(340px,1fr)}
+.pilot-decision{position:relative;overflow:hidden;background:linear-gradient(125deg,#112b31 0%,#11202d 45%,var(--surface) 90%)}
+.pilot-decision:before{content:"";position:absolute;inset:0 0 auto;height:2px;background:linear-gradient(90deg,var(--mint),transparent 80%)}
+.pilot-verdict{display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin:18px 0 8px}
+.pilot-verdict strong{font-size:clamp(24px,2.35vw,36px);letter-spacing:.02em;font-weight:550;line-height:1.4}
+.pilot-target,.pilot-allocation,.pilot-model,.pilot-calls{color:var(--secondary);font-size:13px}
+.pilot-target b,.pilot-allocation b,.pilot-model b,.pilot-calls b{color:var(--ink);font-weight:500}
+.pilot-target b{font:500 17px var(--mono)}
+.pilot-reason,.pilot-invalid{line-height:1.85;margin:18px 0 12px;max-width:72em}
+.pilot-invalid{font-size:13px;color:var(--secondary);padding:10px 14px;border-left:2px solid var(--gold);background:#18242b}
+.pilot-invalid b{font-weight:500;color:var(--gold)}
+.pilot-stack .sub{line-height:1.75;margin-top:11px}
+.pilot-controls .actions{margin-top:15px}
+.pilot-controls .actions button{flex:1}
+.pilot-controls dl{margin-top:12px}
+.pilot-controls dd{font-size:12px}
+.pilot-model,.pilot-meta{display:flex;gap:8px 18px;flex-wrap:wrap;justify-content:space-between;align-items:center}
+.pilot-meta{font-size:12px;color:var(--muted)}
+.pilot-calls{margin:12px 0}
+.pilot-calls progress,.pilot-meter{width:100%;height:5px;background:#283e50;border:0;border-radius:4px;display:block;overflow:hidden;accent-color:var(--mint)}
+.pilot-calls progress{margin-top:8px}
+.pilot-calls progress::-webkit-progress-bar{background:#283e50}
+.pilot-calls progress::-webkit-progress-value,.pilot-meter i{background:var(--mint)}
+.pilot-allocation{border-top:1px solid var(--line);padding-top:16px;margin-top:9px;display:flex;align-items:center;gap:10px 15px;flex-wrap:wrap}
+.pilot-meter{flex:1;min-width:75px;max-width:275px}
+.pilot-meter i{height:100%;display:block}
+.pilot-allocation>span:last-child{margin-left:auto}
+.pilot-events .log{max-height:600px}
+.pilot-events td{vertical-align:top;padding-block:15px}
+.pilot-events td small{display:block;margin-top:5px;font-size:11px}
+.pilot-events td.wrap{min-width:260px;line-height:1.7}
+@media(max-width:870px){
+  .pilot-main{grid-template-columns:minmax(0,1fr)}
+  .pilot-controls .actions button{flex:initial}
+}
+@media(max-width:680px){
+  .pilot-link>span:not(.pill){width:100%;order:1;font-size:12px}
+  .pilot-link{padding:10px 12px;column-gap:8px}
+  .pilot-allocation>span:last-child{width:100%;margin-left:0}
+  .pilot-allocation{column-gap:9px}
+  .pilot-events .segments{max-width:100%;flex-wrap:wrap}
+  .pilot-events .segments button{padding:4px 8px}
+  .pilot-controls .actions button{flex:1;white-space:normal}
+  .pilot-controls dd{max-width:100%}
+  .pilot-meta{line-height:1.7}
+}
+@media(max-width:430px){
+  .mast .tools .mode{display:none}
+  .mast .tools{gap:6px}
+  .mast .tools .btn,.mast .tools button{font-size:12px;padding:6px 8px}
+}

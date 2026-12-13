@@ -7,7 +7,9 @@
   function choices(status) {
     const runs=status.runs.filter(x=>!x.issue).map(x=>({key:'account/'+x.id,label:(x.archived?'已归档 · ':'')+labels[x.mode]+' · '+x.name,revision:x.revision,active:!x.archived&&x.status!=='stopped',paper:x.mode==='paper'}));
     const studies=status.reports.map(x=>({key:'report/'+x.id,label:'回测 · '+x.title}));
-    return [...runs.filter(x=>x.active&&x.paper),...runs.filter(x=>x.active&&!x.paper),...studies,...runs.filter(x=>!x.active),{key:'market',label:'只看行情'}];
+    const preferred='account/'+status.btcGuard?.runId;
+    const paper=runs.filter(x=>x.active&&x.paper).sort((a,b)=>Number(b.key===preferred)-Number(a.key===preferred));
+    return [...paper,...runs.filter(x=>x.active&&!x.paper),...studies,...runs.filter(x=>!x.active),{key:'market',label:'只看行情'}];
   }
   function build(status, source, doc, symbol, candles, step, book) {
     const terminal=doc?.terminal||doc?.state;
@@ -22,7 +24,8 @@
         positions.push({symbol:sym,side:'long',leg:spec.id,entry:p.basis/p.qty,size:p.qty,mark,
           basis:p.basis,value:mark*p.qty,upnl:mark*p.qty-p.basis});
       }
-      return {...spec,label:status.catalog[spec.id].label,status:states[b.status]||'—',cash:b.cash,
+      const rule=spec.id==='btcguard'?status.btcGuard?.spec:status.catalog[spec.id];
+      return {...spec,label:rule?.label||spec.id,status:states[b.status]||'—',cash:b.cash,
         fees:b.fees,realized:b.realized,fills:b.fills,reason:b.reason,
         symbols:['rotation','balance'].includes(spec.id)?config.symbols:[spec.symbol]};
     });

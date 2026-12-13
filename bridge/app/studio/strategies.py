@@ -5,6 +5,7 @@ import math
 import statistics
 from copy import deepcopy
 
+from . import btc_guard
 from .market import SYMBOLS
 
 
@@ -35,6 +36,9 @@ CATALOG = {
         "rules": "均价附近半仓。以过去 N 根波动为间距，偏离一层增减 20%。跌破均价 10% 清空。按下一根开盘模拟。",
         "risk": "与旧版挂单网格规则不同，趋势市存在逆势风险。"},
 }
+
+
+ALL_RULES = {**CATALOG, btc_guard.ID: btc_guard.SPEC}
 
 
 def default_config():
@@ -94,8 +98,10 @@ def checked(raw):
         if not isinstance(b, dict) or set(b) != {"id", "symbol", "weight", "window"}:
             raise ValueError("每个策略需提供类型、标的、资金占比和观察期")
         k = b["id"]
-        if not isinstance(k, str) or k not in CATALOG or k in seen or b["symbol"] not in syms:
+        if not isinstance(k, str) or k not in ALL_RULES or k in seen or b["symbol"] not in syms:
             raise ValueError("策略重复、未知或标的无效")
+        if k == btc_guard.ID and (syms != [btc_guard.SYMBOL] or len(c["books"]) != 1 or c["hours"] != 1):
+            raise ValueError("BTC 趋势与波动控制仅适用于单独的 BTCUSDT 小时模拟账户")
         seen.add(k)
         _number(b["weight"], 1, 100, "资金比例")
         _number(b["window"], 12, 720, "观察期", True)
@@ -123,6 +129,8 @@ def new_config(raw):
 
 
 def warmup(c):
+    if c["books"][0]["id"] == btc_guard.ID:
+        return btc_guard.HISTORY + 1
     return max(b["window"] for b in c["books"]) + 1
 
 
@@ -137,6 +145,8 @@ def targets(spec, series, i, previous):
     k, s, n = spec["id"], spec["symbol"], spec["window"]
     if i < n:
         raise ValueError("策略预热期不足")
+    if k == btc_guard.ID:
+        return btc_guard.target(series[s][max(0, i - btc_guard.HISTORY):i+1], n, previous)
     current = series[s][i]
     ts = current.t
     if k in ("rotation", "balance"):

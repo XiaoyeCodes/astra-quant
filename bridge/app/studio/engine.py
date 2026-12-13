@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 from datetime import datetime, timedelta, timezone
 
+from . import btc_guard
 from .execution import SpotBroker, money, proof, totals, value
 from .market import DEFAULT_RULES, HOUR
 from .strategies import checked, targets, warmup
@@ -193,7 +194,13 @@ class Portfolio(SpotBroker):
             if b["status"] != "running":
                 continue
             try:
-                w, reason = targets(spec, series, i, b["target"])
+                previous = b["target"]
+                if key == btc_guard.ID and not b["positions"]:
+                    # A rejected entry never counts as an existing position.
+                    previous = None
+                w, reason = targets(spec, series, i, previous)
+                if key == btc_guard.ID and b["positions"] and not previous:
+                    w, reason = {}, "等待 BTC 剩余退出成交"
                 if (set(w)-set(close) or any(not math.isfinite(x) or x<0 for x in w.values())
                         or sum(w.values()) > 1.00000001):
                     raise ValueError("目标权重越界")
@@ -209,6 +216,9 @@ class Portfolio(SpotBroker):
                 held = b["positions"].get(s,{}).get("qty",0)*close[s]
                 wished = nav*w.get(s,0)
                 diff = wished-held
+                if key == btc_guard.ID and held and w and (diff > 0 or previous == w):
+                    # No averaging down or drift rebalancing. Hard caps still apply above.
+                    continue
                 if not diff or (wished and abs(diff) < nav*c["band"]/100):
                     continue
                 wanted.append((key,s,diff,reason))

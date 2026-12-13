@@ -8,6 +8,8 @@
 <link rel="icon" type="image/svg+xml" href="css/astra.svg">
 <link rel="stylesheet" href="css/studio.css">
 <link rel="stylesheet" href="css/cockpit.css">
+<link rel="stylesheet" href="css/automation.css">
+<link rel="stylesheet" href="css/pilot.css">
 </head>
 <body>
 <header class="mast">
@@ -21,7 +23,7 @@
     <span>ASTRA<small>星 枢</small></span>
   </a>
   <nav id="nav" aria-label="工作区">
-    <a href="#market">市场总览</a><a href="#lab">策略研究</a><a href="#books">模拟账户</a>
+    <a href="#market">市场总览</a><a href="#pilot">AI 交易</a><a href="#auto">自动化</a><a href="#lab">策略研究</a><a href="#books">模拟账户</a>
     <a href="#risk">风险与日志</a><a href="#ai">AI 观察</a>
   </nav>
   <div class="tools"><span class="mode"><i></i>现货模拟</span><a id="deckToggle" href="#cockpit">科幻驾驶舱</a><button id="sync" class="quiet" data-action="sync">同步行情</button></div>
@@ -141,7 +143,7 @@
       <div id="deckLedger" class="deck-scroll"></div>
     </section>
     <section class="deck-pane">
-      <div class="deck-heading"><h2>控制台 <em>CONSOLE</em></h2><a href="#risk">风险与日志 ↗</a></div>
+      <div class="deck-heading"><h2>控制台 <em>CONSOLE</em></h2><a href="#auto">自动化 ↗</a><a href="#risk">风险与日志 ↗</a></div>
       <div id="deckLog"></div>
     </section>
   </div>
@@ -170,5 +172,7 @@
 <script src="js/cockpit-canvas.js" defer></script>
 <script src="js/cockpit.js" defer></script>
 <script src="js/studio-quotes.js" defer></script>
+<script src="js/automation.js" defer></script>
+<script src="js/pilot.js" defer></script>
 <script src="js/studio.js" defer></script>
 </body></html>

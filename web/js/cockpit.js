@@ -199,7 +199,7 @@
     $('deckNote').className=warning?'warn':'';
   }
   function records(s){
-    const name=id=>s.statusData.catalog[id]?.label||'组合';
+    const name=id=>s.legs.find(x=>x.id===id)?.label||s.statusData.catalog[id]?.label||'组合';
     const log=s.doc?.events||[];
     const t=s.trades.slice().reverse();
     const rows={orders:s.orders,positions:s.positions,trades:t};

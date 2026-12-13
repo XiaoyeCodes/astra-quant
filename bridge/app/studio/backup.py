@@ -9,7 +9,9 @@ import tempfile
 import zipfile
 
 from .ledger import IntegrityError, Ledger
+from .pilot import audit as audit_pilot
 from .demo import validate_journal
+from .discovery import verify as verify_discovery
 from .advisory import verify as verify_advice
 from .depth import verify as verify_depth
 from .market import SYMBOLS, Market, digest, encode, now_ms
@@ -38,8 +40,10 @@ def check_database(path):
         if "samplesHash" in doc:
             db.full_curve(doc)
     validate_journal(db)
+    audit_pilot(db)
     verify_advice(db)
     verify_depth(db)
+    verify_discovery(db)
     return list(reports)
 
 

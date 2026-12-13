@@ -1,0 +1,49 @@
+/* Studio desk, same typography and palette as the research and account views. */
+.watch-layout,.watch-col,.watch-summary,.watch-stages{display:grid;gap:var(--gap);align-items:start;min-width:0}
+.watch-layout{grid-template-columns:minmax(0,1.8fr) minmax(325px,1fr)}
+.watch-col{grid-template-columns:minmax(0,1fr)}
+.watch-layout .panel{overflow-wrap:anywhere}
+.watch-layout .row{flex-wrap:wrap;gap:10px}
+.watch-layout .actions{margin-top:18px}
+.watch-layout .watch-head .actions{margin:0}
+.watch-layout .sub{margin-top:10px;line-height:1.75}
+.watch-account{position:relative;overflow:hidden;background:linear-gradient(116deg,#122630 0%,#101c28 60%,#101a25 100%)}
+.watch-account:before{content:"";position:absolute;inset:0 0 auto;height:2px;background:linear-gradient(90deg,var(--mint),transparent 85%)}
+.watch-account h2{font-size:19px}
+.watch-summary{grid-template-columns:1fr 1fr;align-items:center;gap:28px}
+.watch-summary dl,.watch-account dl{margin:6px 0 8px}
+.watch-summary>div:first-child,.watch-stage{display:grid;gap:4px;min-width:0}
+.watch-summary>div:first-child>span,.watch-stage span,.watch-observation .row,.watch-line{font-size:13px;color:var(--secondary)}
+.watch-summary strong{font:500 clamp(26px,2.7vw,42px)/1.24 var(--mono);letter-spacing:-1.4px}
+.watch-summary small{font-family:var(--mono);font-size:13px}
+.watch-observation{margin:18px 0 14px;padding:15px 0;border-block:1px solid #29404b}
+.watch-observation progress{display:block;width:100%;height:5px;margin:10px 0;background:#293c49;border:none;border-radius:4px;overflow:hidden;accent-color:var(--mint)}
+.watch-observation progress::-webkit-progress-bar{background:#293c49}
+.watch-observation progress::-webkit-progress-value{background:var(--mint)}
+.watch-next,.watch-trials{font-size:13px;padding:13px 0 0;border-top:1px solid var(--line);margin-top:15px}
+.watch-next{color:var(--secondary)}
+.watch-line{display:grid;grid-template-columns:7px 1fr auto;align-items:center;gap:12px;padding:11px 0;border-bottom:1px solid var(--soft)}
+.watch-line b{font-weight:500;color:var(--ink);text-align:right}
+.watch-line i{background:var(--gold);width:6px;height:6px;border-radius:50%}
+.watch-line i.ok{background:var(--mint);box-shadow:0 0 8px #62dfc24a}
+.watch-window{margin:20px 0 24px}
+.watch-window .row,.watch-times{font-size:12px;color:var(--secondary)}
+.watch-window .row span:first-child{color:var(--blue)}
+.watch-window .row span:last-child{color:var(--mint)}
+.watch-rail{height:7px;border-radius:3px;background:linear-gradient(90deg,#749bdc 69.7%,transparent 69.7%,transparent 70.3%,#62dfc2 70.3%);margin:7px 0}
+.watch-times{display:flex;justify-content:space-between;position:relative;color:var(--muted);font:11px var(--mono)}
+.watch-times span:nth-child(2){position:absolute;left:70%;transform:translateX(-50%)}
+.watch-stages{grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:13px 0}
+.watch-stage{background:#0b1520;border-radius:7px;padding:15px}
+.watch-stage strong{font:500 clamp(17px,1.8vw,24px)/1.4 var(--mono)}
+.watch-stage small{font-size:11px}
+.watch-reasons{padding:12px 16px 12px 30px;font-size:12px;color:#e5c594;line-height:1.9;background:#241f19;border-radius:7px;margin-top:12px;columns:2;column-gap:30px}
+.watch-reasons li{break-inside:avoid}
+.watch-trials summary{color:var(--mint);padding:4px 0}
+.watch-trials .tablewrap{margin-top:10px}
+.watch-dates{display:flex;gap:7px;overflow:auto;padding:14px 0 4px}
+.watch-dates .active{border-color:var(--mint);color:var(--mint)}
+.watch-layout .code{display:block;padding:10px 12px;background:#0b1520;border-radius:6px;font-size:12px;white-space:normal;margin:12px 0}
+@media(max-width:1120px){.watch-reasons{columns:1}.watch-stages{gap:6px}.watch-stage{padding:10px}.watch-summary{gap:18px}}
+@media(max-width:910px){.watch-layout{grid-template-columns:minmax(0,1fr)}.watch-col{display:contents}.watch-health{order:-1}.watch-account{order:-2}.watch-health .watch-line{padding:7px 0}}
+@media(max-width:580px){.watch-summary{grid-template-columns:1fr;gap:5px}.watch-stages{grid-template-columns:1fr}.watch-stage{grid-template-columns:1fr auto;align-items:center;padding:11px 13px}.watch-stage .row{justify-content:flex-start}.watch-stage>small{grid-column:1/-1}.watch-times{font-size:10px}.watch-layout .actions{gap:7px}.watch-layout .btn,.watch-layout button{padding:8px 10px}.watch-layout .watch-head{gap:15px}.watch-layout .watch-head .actions{width:100%;justify-content:flex-start}.watch-times span:nth-child(2){position:static;transform:none}}

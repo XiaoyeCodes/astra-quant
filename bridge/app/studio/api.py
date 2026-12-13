@@ -24,7 +24,7 @@ from starlette.staticfiles import StaticFiles
 from .. import llm
 from ..config import settings
 from ..security import LocalOnlyGuard
-from . import advisory, backup, demo, research, depth, matrix, openai_advisor
+from . import automation, discovery, advisory, backup, btc_guard, demo, research, depth, matrix, openai_advisor, pilot
 from .engine import ENGINE, SUPPORTED_ENGINES
 from .instance import Lease, InUse
 from .ledger import Conflict, IntegrityError
@@ -82,9 +82,13 @@ class Runtime:
         self.service=None
         self.lease=Lease(self.root)
         self.instance=secrets.token_hex(16)
+        self.daily=automation.Daily()
+        self.schedule_lock=asyncio.Lock()
+        self.proposals=None
         self.jobs={}
         self.tasks=set()
         self.monitor=None
+        self.pilot=None
         self.stopping=asyncio.Event()
         self.error=None
         self.last_sync=None
@@ -117,12 +121,18 @@ class Runtime:
             self.error="工作台目录已被占用或账本无法启动。请检查独立工作台和备份。"
             LOG.warning("Studio disabled in legacy service (%s)",type(exc).__name__)
             return
+        self.pilot=pilot.Pilot(self.service, self.ai and self.auto and self.openai)
+        self.pilot.start()
         if self.auto and self.monitor is None:
             self.stopping=asyncio.Event()
             self.monitor=asyncio.create_task(self._monitor())
 
     async def stop(self):
         self.observation_window=None
+        self.proposals=None
+        if self.pilot:
+            await self.pilot.stop()
+            self.pilot=None
         if self.monitor:
             # Do not release the lease while a worker thread may be committing a bar.
             self.stopping.set()
@@ -176,6 +186,8 @@ class Runtime:
             raise ValueError("请选择 1、6、24 个整点，或关闭自动研判")
         now=now_ms()//HOUR*HOUR
         self.observation_window=dict(next=now+HOUR,through=now+hours*HOUR) if hours else None
+        if hours and btc_guard.active_ids(self.service.db.scan()[0]):
+            self.observation_window["btcOnly"]=True
         return dict(window=self.observation_window)
 
     def observation_due(self):
@@ -191,7 +203,8 @@ class Runtime:
     def request_observation(self):
         if not self.ai:
             raise ValueError("模型未启用")
-        fn=(lambda:advisory.observe_openai(self.service,self.quotes)) if self.openai else (
+        btc_only=bool(btc_guard.active_ids(self.service.db.scan()[0]))
+        fn=(lambda:advisory.observe_openai(self.service,self.quotes,btc_only=btc_only)) if self.openai else (
             lambda:advisory.observe(self.service))
         return self.queue("observe",fn)
 
@@ -200,12 +213,42 @@ class Runtime:
             return
         stamp=boundary()
         window=self.observation_window
+        if window.get("btcOnly") and not btc_guard.active_ids(self.service.db.scan()[0]):
+            # A stopped BTC trial must not silently turn into a multi-market model call.
+            self.observation_window=None
+            return
         # At most one automatic attempt per close. Never backfill missed calls or retry a paid timeout.
-        self.observation_window=dict(next=stamp+HOUR,through=window["through"]) if stamp<window["through"] else None
+        self.observation_window=dict(window,next=stamp+HOUR) if stamp<window["through"] else None
         if advisory.recorded(self.service.db,stamp):
             return
         if not any(j["kind"]=="observe" and j["state"]=="running" for j in self.jobs.values()):
             self.request_observation()
+
+    def research_job(self, ai=False, *, scheduled=False):
+        if ai and (not self.ai or not self.openai):
+            raise ValueError("未启用 GPT 提案")
+        return self.queue("discovery",lambda:asyncio.to_thread(self.daily.run,self,ai,scheduled=scheduled))
+
+    def allow_proposals(self, days):
+        if type(days) is not int or days not in (0,7):
+            raise ValueError("仅允许开启七日研究或关闭")
+        if days and not (self.auto and self.ai and self.openai):
+            raise ValueError("请先配置 GPT 与自动模式")
+        self.proposals=dict(until=now_ms()+days*automation.DAY,remaining=days,last=None) if days else None
+        return dict(proposals=self.proposals)
+
+    def scheduled_job(self):
+        now=now_ms()
+        slot=now//automation.DAY
+        grant=self.proposals
+        if grant and (now>=grant["until"] or not grant["remaining"]):
+            self.proposals=grant=None
+        ai=bool(grant and grant["last"]!=slot and self.ai and self.openai)
+        result=self.research_job(ai,scheduled=True)
+        if ai:
+            # Reserve in the event loop, before any network call. A failure consumes the slot.
+            self.proposals=dict(grant,last=slot,remaining=grant["remaining"]-1) if grant["remaining"]>1 else None
+        return result
 
     async def _monitor(self):
         while not self.stopping.is_set():
@@ -213,7 +256,8 @@ class Runtime:
                 self.last_poll=now_ms()
                 runs,_=await asyncio.to_thread(self.service.db.scan)
                 paper=any(d["mode"]=="paper" and active(d) for d in runs)
-                if paper or self.observation_due():
+                autonomous=self.pilot.summary() if self.pilot else None
+                if paper or self.observation_due() or (autonomous and autonomous["status"]=="running"):
                     m=await asyncio.to_thread(self.service.market.summary)
                     try:
                         stamp=self.service.market.instruments()["ts"]
@@ -227,6 +271,12 @@ class Runtime:
                         await asyncio.to_thread(self._tick)
                     if not self.stopping.is_set() and not self.service.market.lock.locked():
                         self.observe_if_due()
+                async with self.schedule_lock:
+                    if (await asyncio.to_thread(self.daily.due,self.service.db)
+                            and not self.stopping.is_set() and not self.service.market.lock.locked()
+                            and not any(j["state"]=="running" and j["kind"] in ("discovery","sync")
+                                        for j in self.jobs.values())):
+                        self.scheduled_job()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -236,13 +286,13 @@ class Runtime:
 
     def status(self):
         svc=self.service
-        err=self.error
+        err=self.error or self.daily.problem
         try:
             info=svc.market.instruments()
         except (ValueError,OSError):
             info={"ts":None,"rules":DEFAULT_RULES}
             err="交易精度文件校验失败，请重新同步。表格暂显示静态参考值。"
-        quarantine=svc.db.scan()[1]
+        records,quarantine=svc.db.scan()
         try:
             rehearsals=demo.overview(svc.db)
         except IntegrityError:
@@ -258,6 +308,8 @@ class Runtime:
                     aiProvider="openai" if self.openai else "legacy",aiWindow=self.observation_window,
                     market=svc.market.summary(),instruments=info,
                     runs=svc.listing(),reports=svc.db.reports(),catalog=CATALOG,defaults=default_config(),
+                    btcGuard=btc_guard.panel(svc.market,records),
+                    pilotSummary=self.pilot.summary() if self.pilot else None,
                     notes=svc.db.notes(),radar=advisory.radar(svc.market),advice=advisory.summary(svc.db))
 
     def queue(self,kind,fn):
@@ -340,6 +392,20 @@ class Runtime:
                 result=await thread(self.status)
                 result["jobs"]=[{k:v for k,v in j.items() if k!="value"} for j in list(self.jobs.values())[-10:]]
                 return result
+            if p=="automation":
+                return await thread(automation.panel,self,key)
+            if p=="pilot":
+                return await thread(self.pilot.panel)
+            if p=="pilot-export":
+                payload=await thread(pilot.audit,svc.db,True)
+                return Response(encode(payload),media_type="application/json",headers={
+                    "Content-Disposition":'attachment; filename="astra-btc-pilot.json"',
+                    "Cache-Control":"no-store"})
+            if p=="trial-file":
+                doc=await thread(discovery.get,svc.db,key)
+                return Response(encode(doc),media_type="application/json",headers={
+                    "Content-Disposition":f'attachment; filename="astra-research-{doc["end"]}.json"',
+                    "Cache-Control":"no-store"})
             if p=="chart":
                 return await thread(self.chart,args.get("symbol"),int(args.get("hours","1")),int(args.get("n","180")),
                                     int(args["end"]) if "end" in args else None)
@@ -401,6 +467,31 @@ class Runtime:
             if not isinstance(b,dict) or any(k in b for k in ("live","secret","apiKey","leverage")):
                 raise ValueError("只接受模拟交易请求")
             key=b.get("id")
+            if p=="pilot":
+                return await self.pilot.control(b)
+            if p=="daily":
+                if set(b)!={"enabled","confirm"} or b["confirm"]!="本地研究":
+                    raise ValueError("请明确确认定时研究设置")
+                if b["enabled"] and not self.auto:
+                    raise ValueError("手动模式没有自动检查，请使用常规启动")
+                async with self.schedule_lock:
+                    result=await thread(automation.change,svc.db,b["enabled"])
+                    if not b["enabled"]:
+                        self.proposals=None
+                        self.daily.problem=None
+                    return result
+            if p=="proposal-window":
+                if set(b)!={"days","confirm"} or b["confirm"]!="限期发送训练摘要":
+                    raise ValueError("请明确确认是否允许限期发送训练摘要")
+                async with self.schedule_lock:
+                    if b["days"] and not await thread(automation.setting,svc.db):
+                        raise ValueError("请先开启每日研究")
+                    return self.allow_proposals(b["days"])
+            if p=="discovery":
+                if (set(b)!={"ai","confirm"} or type(b["ai"]) is not bool or
+                        b["confirm"]!=("单次训练摘要" if b["ai"] else "本地研究")):
+                    raise ValueError("请确认研究模式")
+                return self.research_job(b["ai"])
             if p=="save-plan":
                 return study_plan(b)
             if p=="read-plan":

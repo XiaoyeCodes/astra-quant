@@ -32,6 +32,12 @@ class Venue:
         self.cancel_timeout=False
 
     def request(self,verb,path,data):
+        if path=="market/instruments":
+            sym=data["symbol"]
+            rule=DEFAULT_RULES[sym]
+            return [dict(category="SPOT",symbol=sym,status="online",baseCoin=sym[:-4],quoteCoin="USDT",
+                         pricePrecision=str(rule["price"]),quantityPrecision=str(rule["size"]),
+                         minOrderAmount=str(rule["min"]),minOrderQty="0",maxOrderQty="0")]
         if path=="trade/unfilled-orders":
             return {"list":[]}
         if path=="account/assets":
@@ -60,6 +66,8 @@ class Venue:
             return dict(self.order,orderStatus=self.phase,cumExecQty=str(qty),cumExecValue=str(value),
                         symbol="WRONG" if self.wrong else self.order["symbol"])
         if path=="trade/fills":
+            if not qty:
+                return {"list":[]}
             row=dict(self.order,execPrice=price,execValue=str(value),execQty=str(qty),execId="123",
                      feeDetail=[{"feeCoin":"USDT","fee":"0.002"}])
             other=dict(row,execId="124")
@@ -200,3 +208,65 @@ class DemoTests(unittest.TestCase):
             message=(h["ACCESS-TIMESTAMP"]+"".join(call.args)).encode()+(call.kwargs["body"] or b"")
             self.assertEqual(h["ACCESS-SIGN"],base64.b64encode(
                 hmac.new(b"testsecret",message,hashlib.sha256).digest()).decode())
+
+    def test_loopback_connect_is_explicit_and_preserves_verified_demo_tls(self):
+        with patch.object(demo.os,"environ",{"HTTPS_PROXY":"http://127.0.0.1:7890"}):
+            direct=demo.DemoREST("demo","testsecret","testphrase")
+            self.assertIsNone(direct.proxy)
+        for host,uri in (("127.0.0.1","127.0.0.1"),("::1","[::1]")):
+            with patch.object(demo.os,"environ",{"ASTRA_DEMO_LOOPBACK_PROXY":f"http://{uri}:7890"}):
+                api=demo.DemoREST("demo","testsecret","testphrase")
+            conn=MagicMock()
+            conn.getresponse.return_value.status=200
+            conn.getresponse.return_value.read.return_value=b'{"code":"00000","data":{}}'
+            with patch.object(demo.http.client,"HTTPSConnection",return_value=conn) as tls:
+                api.request("GET","trade/order-info",{"clientOid":self.key})
+                self.assertEqual(tls.call_args.args,(host,7890))
+                context=tls.call_args.kwargs["context"]
+                self.assertTrue(context.check_hostname)
+                self.assertEqual(context.verify_mode,demo.ssl.CERT_REQUIRED)
+                conn.set_tunnel.assert_called_once_with("api.bitget.com",443)
+                headers=conn.request.call_args.kwargs["headers"]
+                self.assertEqual(headers["paptrading"],"1")
+                self.assertNotIn("Proxy-Authorization",headers)
+                self.assertTrue(conn.request.call_args.args[1].startswith("/api/v3/"))
+
+    def test_invalid_proxy_never_connects_or_reverts_to_direct(self):
+        for value in ("https://127.0.0.1:7890","http://localhost:7890","http://127.0.0.1:0",
+                      "http://127.0.0.1:99999","http://user:pass@127.0.0.1:7890","http://127.0.0.1:7890/",
+                      "http://127.0.0.1:7890?x","http://127.0.0.1:7890#x","http://127.0.0.1:7890\n",
+                      "http://192.168.0.10:7890","http://127.0.0.1.example:7890","http://[::2]:7890"):
+            with patch.object(demo.os,"environ",{"ASTRA_DEMO_LOOPBACK_PROXY":value}), \
+                    patch.object(demo.http.client,"HTTPSConnection",side_effect=AssertionError), \
+                    self.assertRaises(ValueError):
+                demo.DemoREST("demo","testsecret","testphrase")
+        with patch.object(demo.os,"environ",{"ASTRA_DEMO_LOOPBACK_PROXY":"http://127.0.0.1:7890"}):
+            api=demo.DemoREST("demo","testsecret","testphrase")
+        with patch.object(demo.http.client,"HTTPSConnection") as tls:
+            tls.return_value.request.side_effect=demo.ssl.SSLCertVerificationError()
+            with self.assertRaises(demo.Uncertain):
+                api.request("GET","account/assets",{})
+            self.assertEqual(tls.call_count,1)
+            tls.return_value.close.assert_called_once()
+
+    def test_demo_minimum_can_only_be_less_restrictive_than_local(self):
+        symbol="ETHUSDT"
+        rule=dict(DEFAULT_RULES[symbol],minQty=.0005)
+        row=self.venue.request("GET","market/instruments",{"symbol":symbol})[0]
+        for remote in ("0","0.0004","0.0005"):
+            with patch.object(self.venue,"request",return_value=[dict(row,minOrderQty=remote)]):
+                demo.check_spot(self.venue,symbol,rule)
+        for change in (dict(minOrderQty="0.0006"),dict(minOrderQty=None),dict(minOrderQty="-1"),
+                       dict(maxOrderQty="1"),dict(minOrderAmount="1"),dict(pricePrecision="9"),
+                       dict(quantityPrecision="7")):
+            with patch.object(self.venue,"request",return_value=[dict(row,**change)]),self.assertRaises(ValueError):
+                demo.check_spot(self.venue,symbol,rule)
+        # A reduced demo threshold must never weaken the local order-size floor.
+        account=self.s.db.read(self.runid)
+        pending=account["state"]["pending"][0]
+        pending["qty"]=0.0004
+        pending["reference"]=20000
+        account["rules"][pending["symbol"]]=rule
+        with patch.object(demo,"source",return_value=account),patch.object(demo,"current",return_value=True), \
+                self.assertRaisesRegex(ValueError,"最小金额或数量"):
+            demo.preview(self.s,self.runid,self.oid)
